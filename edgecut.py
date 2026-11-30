@@ -37,6 +37,10 @@ CODECS = {
     'hevc': ('libx265', ['-preset', 'superfast', '-crf', '18', '-x265-params', 'bframes=0:log-level=error'], 'hvc1'),
 }
 IDR_TYPES = {'h264': {5}, 'hevc': {19, 20}}
+# HEVC Clean Random Access (CRA_NUT=21) starts an open GOP: trailing pictures
+# (pts >= K) are self-contained, while leading RASL pictures (pts < K) are
+# dropped at K1 and re-encoded in head/tail instead.
+CRA_TYPES = {'h264': set(), 'hevc': {21}}
 H264_PROFILES = {'Baseline': 'baseline', 'Constrained Baseline': 'baseline', 'Main': 'main', 'High': 'high',
                  'High 10': 'high10', 'High 4:2:2': 'high422', 'High 4:4:4 Predictive': 'high444'}
 COPY_AUDIO = {'aac', 'mp3'}
@@ -146,29 +150,45 @@ def plan(source, start, end):
     if not frames:
         raise Unsupported('no frames in range')
     keys = [i for i, (pts, key) in enumerate(packets) if key and s <= pts <= e]
-    idr = {}
+    nals = {}
+    safe_nals = IDR_TYPES[codec] | CRA_TYPES[codec]
 
-    def is_idr(i):
-        if i not in idr:
-            idr[i] = first_nal_type(source, codec, packets[i][0]) in IDR_TYPES[codec]
-        return idr[i]
+    def key_nal(i):
+        if i not in nals:
+            nals[i] = first_nal_type(source, codec, packets[i][0])
+        return nals[i]
 
-    # Most clips use IDR keyframes at both ends. Probe the first and last
+    def is_safe(i):
+        return key_nal(i) in safe_nals
+
+    # Most clips use IDR/CRA keyframes at both ends. Probe the first and last
     # candidates concurrently so the common case needs one seek round instead
     # of two sequential ones.
     if len(keys) >= 2:
         picks = sorted({keys[0], keys[-1]})
         with ThreadPoolExecutor(max_workers=len(picks)) as pool:
-            idr.update(pool.map(lambda i: (i, first_nal_type(source, codec, packets[i][0]) in IDR_TYPES[codec]), picks))
+            nals.update(pool.map(lambda i: (i, first_nal_type(source, codec, packets[i][0])), picks))
 
-    first = next((i for i in keys if is_idr(i)), None)
-    last = next((i for i in reversed(keys) if first is not None and i > first and is_idr(i)), None)
+    first = next((i for i in keys if is_safe(i)), None)
+    last = next((i for i in reversed(keys) if first is not None and i > first and is_safe(i)), None)
     if first is None or last is None or packets[first][0] >= e:
-        raise Unsupported('fewer than two IDR keyframes in the clip')
-    k1, k2 = packets[first][0], packets[last][0]
-    body = packets[first:last]
-    # The body is selected by PTS, so it must be exactly the packets between the keyframes.
-    if any(not k1 <= pts < k2 for pts, _ in body) or sum(k1 <= pts < k2 for pts, _ in packets) != len(body):
+        raise Unsupported('fewer than two IDR/CRA keyframes in the clip')
+    k1, k2_key = packets[first][0], packets[last][0]
+    first_is_cra = key_nal(first) in CRA_TYPES[codec]
+    last_is_cra = key_nal(last) in CRA_TYPES[codec]
+    if last_is_cra:
+        leading = [pts for pts, _ in packets[last:] if pts < k2_key]
+        k2 = min(leading) if leading else k2_key
+    else:
+        k2 = k2_key
+    raw_body = packets[first:last]
+    # For a CRA (open-GOP) keyframe at K1, drop its RASL leading pictures
+    # (pts < K1) from the copied body; head re-encodes [start, K1).
+    body = [pts for pts, _ in raw_body if pts >= k1] if first_is_cra else [pts for pts, _ in raw_body]
+    # The body is selected by PTS, so it must be exactly the packets in [k1, k2).
+    if (not body or not k1 < k2
+            or any(not k1 <= pts < k2 for pts in body)
+            or sum(k1 <= pts < k2 for pts, _ in packets) != len(body)):
         raise Unsupported('open GOP around the keyframes')
     return {
         'codec': codec, 'video': video, 'audio': audio,

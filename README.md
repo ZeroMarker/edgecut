@@ -95,7 +95,7 @@ clip               [head)[      body       )[tail)
                    encoded                   encoded
 ```
 
-1. **Plan** with ffprobe, without decoding. List the video packets from the keyframe before `start` to 3 s past `end` (with B-frames, frames shown just before `end` can come later in decode order). K1 is the first IDR keyframe at or after `start`, K2 the last at or before `end`; the NAL unit type of each candidate is checked (H.264 5, HEVC 19/20). The clip is rejected if it has fewer than two IDR keyframes or any packet between them is shown outside [K1, K2) (open GOP).
+1. **Plan** with ffprobe, without decoding. List the video packets from the keyframe before `start` to 3 s past `end` (with B-frames, frames shown just before `end` can come later in decode order). K1 is the first IDR or HEVC CRA keyframe at or after `start`, K2 the last at or before `end`; the NAL unit type of each candidate is checked (H.264 5, HEVC 19/20/21). For HEVC open-GOP `CRA` (NAL 21) keyframes, leading RASL pictures (`pts < K1`) are dropped from the copied body and re-encoded in `head`, while `K2` shifts before any leading pictures decoded after the ending CRA so they are re-encoded in `tail`. The clip is rejected if it has fewer than two safe keyframes or any packet violates the `[K1, K2)` boundary.
 2. **Body.** Stream-copy [K1, K2) to MPEG-TS with the source timestamps and in-band parameter sets.
 3. **Head and tail.** Re-encode [start, K1) and [K2, end) with libx264 (`veryfast`, CRF 16) or libx265 (`superfast`, CRF 18), without B-frames, matching the source pixel format, H.264 profile, colour properties and time base. Standalone cuts encode both edges concurrently with the default runner. CLI verbose mode processes them sequentially. Edge DTS is shifted using the reorder delay measured in the copied body so timestamps stay in decode order across both joins.
 4. **Mux.** Concatenate the TS parts, add the source audio (AAC/MP3 copied, others encoded to AAC), shift the first frame to 0, and write MP4 without chapters or metadata. HEVC output is first tagged `hvc1`. If decode verification fails near a join, edgecut remuxes once as `hev1` and verifies again.
@@ -121,7 +121,7 @@ On real 1080p–1440p sources (MP4 and MKV, clips of 28–140 s), compared with 
 
 ## Limitations
 
-- Video codecs: H.264 and HEVC with IDR keyframes. Open-GOP sources, other codecs, rotated video, and clips shorter than about two keyframe intervals raise `Unsupported`.
+- Video codecs: H.264 with IDR keyframes, and HEVC with IDR or open-GOP CRA keyframes. H.264 open-GOP sources, other codecs, rotated video, and clips shorter than about two keyframe intervals raise `Unsupported`.
 - Only the first video stream and the first audio stream are kept; subtitles, chapters and metadata are dropped.
 - HEVC output starts with the `hvc1` tag. If the concatenated parts cannot decode because their parameter sets differ, it is remuxed once as `hev1`; Safari/iOS may reject `hev1`.
 

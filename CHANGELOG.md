@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- HEVC open-GOP (`CRA_NUT`, NAL type 21) support: leading RASL pictures after the
+  starting CRA are dropped from the copied body and re-encoded in `head`, while
+  the ending cut shifts before any leading pictures after the closing CRA so
+  they are re-encoded in `tail`.
+
 ## 0.2.0
 
 ### Added

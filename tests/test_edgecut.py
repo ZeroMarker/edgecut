@@ -116,6 +116,8 @@ class EdgecutTests(unittest.TestCase):
         cases = [('matroska.mkv', H264, 0.37, 5.62, 100),
                  ('hevc.mp4', ('-c:v', 'libx265', '-x265-params',
                                'keyint=25:min-keyint=25:no-open-gop=1:log-level=error'), 0.37, 5.62, 100),
+                 ('hevc open gop.mp4', ('-c:v', 'libx265', '-x265-params',
+                                        'keyint=25:min-keyint=25:open-gop=1:log-level=error'), 0.37, 5.62, 98),
                  ('10 bit.mp4', (*H264, '-pix_fmt', 'yuv420p10le'), 0.37, 5.62, 100),
                  ('on keyframes.mp4', H264, 1, 3, 50),
                  ('head only.mp4', H264, 0.37, 5, 100),
@@ -128,10 +130,8 @@ class EdgecutTests(unittest.TestCase):
                 self.assert_exact_clip(self.cut(source, start, end)[0], source, start, end, copied)
 
     def test_unsuitable_sources_are_rejected_before_running(self):
-        open_gop = ('-c:v', 'libx265', '-x265-params', 'keyint=25:min-keyint=25:open-gop=1:log-level=error')
         cases = [('xvid.avi', ('-c:v', 'mpeg4'), 0.37, 5.62, 'unsupported video codec mpeg4'),
-                 ('open gop.mp4', open_gop, 0.37, 5.62, 'fewer than two IDR keyframes'),
-                 ('short.mp4', H264, 1.2, 1.8, 'fewer than two IDR keyframes'),
+                 ('short.mp4', H264, 1.2, 1.8, 'fewer than two IDR'),
                  ('past end.mp4', H264, 1, 9, 'range is outside the source duration')]
         for name, codec_args, start, end, reason in cases:
             with self.subTest(name):

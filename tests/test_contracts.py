@@ -109,6 +109,30 @@ class PlanTests(unittest.TestCase):
             with self.assertRaisesRegex(edgecut.Unsupported, 'open GOP'):
                 edgecut.plan('source', 1, 2)
 
+    def test_hevc_cra_open_gop_splits_around_leading_pictures(self):
+        hevc_info = {
+            'streams': [{**self.info['streams'][0], 'codec_name': 'hevc'}],
+            'format': self.info['format'],
+        }
+        # Decode order with CRA keyframes at pts 25 and 50, each followed by two
+        # RASL leading pictures (pts 23, 24 and 48, 49).
+        packets = [
+            {'pts': 0, 'flags': 'K'},
+            *[{'pts': i, 'flags': ''} for i in range(1, 23)],
+            {'pts': 25, 'flags': 'K'}, {'pts': 24, 'flags': ''}, {'pts': 23, 'flags': ''},
+            *[{'pts': i, 'flags': ''} for i in range(26, 48)],
+            {'pts': 50, 'flags': 'K'}, {'pts': 49, 'flags': ''}, {'pts': 48, 'flags': ''},
+            *[{'pts': i, 'flags': ''} for i in range(51, 75)],
+        ]
+        with patch('edgecut.ffprobe', side_effect=[hevc_info, {'packets': packets}]), \
+                patch('edgecut.first_nal_type', return_value=21):
+            p = edgecut.plan('source', Fraction(10, 25), Fraction(60, 25))
+        self.assertEqual(p['k1'], Fraction(25, 25))
+        self.assertEqual(p['k2'], Fraction(48, 25))
+        self.assertEqual(p['head_frames'], 15)  # pts 10..24
+        self.assertEqual(p['body_frames'], 23)  # pts 25..47
+        self.assertEqual(p['tail_frames'], 12)  # pts 48..59
+
 
 class VerificationTests(unittest.TestCase):
     def setUp(self):
