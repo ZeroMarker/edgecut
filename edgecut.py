@@ -3,12 +3,13 @@
 A clip [start, end) of an H.264 or HEVC source is built from three parts on the
 source timeline:
 
-    head  [start, K1)  re-encoded; K1 is the first IDR keyframe at or after start
+    head  [start, K1)  re-encoded; K1 is the first IDR or HEVC CRA keyframe at or after start
     body  [K1, K2)     stream-copied, packet for packet
-    tail  [K2, end)    re-encoded; K2 is the last IDR keyframe at or before end
+    tail  [K2, end)    re-encoded; K2 is the last IDR or HEVC CRA keyframe at or before end
 
-IDR keyframes close their GOP, so the copied body never references a frame
-outside it. Each part is written to MPEG-TS with the source timestamps and
+IDR keyframes close their GOP, and HEVC CRA open-GOP leading pictures are
+re-encoded in head/tail, so the copied body never references a frame outside it.
+Each part is written to MPEG-TS with the source timestamps and
 in-band parameter sets, the parts are joined byte-wise, and the result is muxed
 to MP4 with the source audio. Only the clip's own packets are probed, so the
 cost does not grow with the length of the source file. Uses the FFmpeg CLI only.
@@ -26,7 +27,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-__version__ = '0.2.0'
+__version__ = '0.3.0'
 ENGINE = 'edgecut'
 
 # codec: (encoder, extra encoder args, MP4 tag). The parts carry in-band

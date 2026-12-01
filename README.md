@@ -22,7 +22,7 @@ pipx install edgecut
 
 Or copy `edgecut.py` into your project.
 
-For a reproducible installation, use `uv tool install edgecut==0.2.0`.
+For a reproducible installation, use `uv tool install edgecut==0.3.0`.
 See the [changelog](CHANGELOG.md) for what changed in this release.
 
 ## Usage
@@ -131,7 +131,7 @@ On real 1080p–1440p sources (MP4 and MKV, clips of 28–140 s), compared with 
 python3 -m unittest discover -s tests -v
 ```
 
-The tests generate short videos with FFmpeg and compare every decoded frame of each clip with the source range: H.264 with B-frames, HEVC, 10-bit, Matroska, clips starting at 0, and start/end exactly on keyframes. They also check rejection of unsupported sources and errors from failed steps.
+The tests generate short videos with FFmpeg and compare every decoded frame of each clip with the source range: H.264 with B-frames, HEVC (closed-GOP and open-GOP), 10-bit, Matroska, clips starting at 0, and start/end exactly on keyframes. They also check rejection of unsupported sources and errors from failed steps.
 
 They verify every copied body frame at its original position, presentation timestamps,
 increasing DTS across joins, edge-frame quality (PSNR), AAC/MP3 packet hashes and audio
