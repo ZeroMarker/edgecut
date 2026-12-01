@@ -353,6 +353,29 @@ class CommandLineTests(unittest.TestCase):
                 self.assertIn(expected, out.getvalue())
             cut.assert_not_called()
 
+    def test_interrupted_final_copy_preserves_existing_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "source.mp4"
+            rendered = root / "rendered.mp4"
+            output = root / "output.mp4"
+            source.write_bytes(b"source")
+            rendered.write_bytes(b"new output")
+            output.write_bytes(b"old output")
+
+            def interrupted_copy(src, dst):
+                Path(dst).write_bytes(b"partial output")
+                raise OSError("simulated disk full")
+
+            with patch("edgecut.cut", return_value=rendered), \
+                    patch("edgecut.shutil.copyfile", side_effect=interrupted_copy), \
+                    redirect_stderr(io.StringIO()):
+                status = edgecut.main([str(source), "0", "3", str(output)])
+
+            self.assertEqual(status, 1)
+            self.assertEqual(output.read_bytes(), b"old output")
+            self.assertCountEqual(root.iterdir(), [source, rendered, output])
+
 
 if __name__ == '__main__':
     unittest.main()
