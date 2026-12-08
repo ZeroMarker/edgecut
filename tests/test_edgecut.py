@@ -351,23 +351,56 @@ class EdgecutTests(unittest.TestCase):
     def test_attached_pic_before_video_stream(self):
         clean_source = self.directory / 'clean-source.mp4'
         make_video(clean_source)
-        source = self.directory / 'with-cover-art.mp4'
+        raw_cover = self.directory / 'raw-cover.mp4'
         subprocess.run([
             'ffmpeg', '-v', 'error', '-nostdin',
-            '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=0.04',
             '-i', str(clean_source),
-            '-map', '0:v:0', '-map', '1:v:0', '-map', '1:a:0',
-            '-c:v:0', 'mjpeg', '-frames:v:0', '1',
-            '-c:v:1', 'copy', '-c:a', 'copy',
-            '-disposition:v:0', 'attached_pic',
-            str(source),
+            '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=0.04',
+            '-map', '0:v:0', '-map', '0:a:0', '-map', '1:v:0',
+            '-c:v:0', 'copy', '-c:a', 'copy', '-c:v:1', 'mjpeg',
+            '-disposition:v:1', 'attached_pic',
+            str(raw_cover),
         ], check=True, capture_output=True, timeout=30)
+
+        def split_boxes(buf):
+            boxes, at = [], 0
+            while at < len(buf):
+                size = int.from_bytes(buf[at:at + 4], 'big')
+                if size == 1:
+                    size = int.from_bytes(buf[at + 8:at + 16], 'big')
+                self.assertGreaterEqual(size, 8)
+                boxes.append((buf[at + 4:at + 8], buf[at:at + size]))
+                at += size
+            self.assertEqual(at, len(buf))
+            return boxes
+
+        # FFmpeg's MP4 muxer always writes trak boxes before udta regardless of
+        # -map order. Moving udta before trak inside moov reproduces real-world
+        # MP4s where cover art is registered as stream 0 ahead of the video.
+        reordered = bytearray()
+        for box_type, box in split_boxes(raw_cover.read_bytes()):
+            if box_type == b'moov':
+                children = split_boxes(box[8:])
+                mvhd = [b for t, b in children if t == b'mvhd']
+                udta = [b for t, b in children if t == b'udta']
+                rest = [b for t, b in children if t not in (b'mvhd', b'udta')]
+                self.assertTrue(udta)
+                body = b''.join(mvhd + udta + rest)
+                reordered += len(box).to_bytes(4, 'big') + b'moov' + body
+            else:
+                reordered += box
+
+        source = self.directory / 'with-cover-art.mp4'
+        source.write_bytes(bytes(reordered))
         info = json.loads(subprocess.check_output([
-            'ffprobe', '-v', 'error', '-show_entries', 'stream=index,codec_name:stream_disposition=attached_pic',
+            'ffprobe', '-v', 'error',
+            '-show_entries', 'stream=index,codec_name:stream_disposition=attached_pic',
             '-of', 'json', str(source),
         ], timeout=30))
+        self.assertEqual(info['streams'][0]['codec_name'], 'mjpeg')
         self.assertEqual(info['streams'][0]['disposition']['attached_pic'], 1)
         self.assertEqual(info['streams'][1]['codec_name'], 'h264')
+        self.assertEqual(info['streams'][1]['disposition']['attached_pic'], 0)
 
         output, _ = self.cut(source, 0.37, 5.62)
         self.assert_exact_clip(output, clean_source, 0.37, 5.62, copied=100)
