@@ -27,7 +27,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-__version__ = '0.3.0'
+__version__ = '0.4.0'
 ENGINE = 'edgecut'
 
 # codec: (encoder, extra encoder args, MP4 tag). The parts carry in-band

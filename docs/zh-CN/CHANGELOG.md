@@ -2,7 +2,7 @@
 
 [English](../../CHANGELOG.md) | 简体中文
 
-## 未发布（Unreleased）
+## 0.4.0
 
 ### 新增
 

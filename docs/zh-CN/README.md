@@ -24,7 +24,7 @@ pipx install edgecut
 
 也可以直接将 `edgecut.py` 复制到你的项目中。
 
-如需可复现的安装，可使用 `uv tool install edgecut==0.3.0`。
+如需可复现的安装，可使用 `uv tool install edgecut==0.4.0`。
 查看[更新日志](CHANGELOG.md)了解当前版本的变更内容。
 
 ## 使用方法

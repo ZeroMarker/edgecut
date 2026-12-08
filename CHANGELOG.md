@@ -2,7 +2,7 @@
 
 English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
-## Unreleased
+## 0.4.0
 
 ### Added
 

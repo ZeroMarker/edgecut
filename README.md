@@ -24,7 +24,7 @@ pipx install edgecut
 
 Or copy `edgecut.py` into your project.
 
-For a reproducible installation, use `uv tool install edgecut==0.3.0`.
+For a reproducible installation, use `uv tool install edgecut==0.4.0`.
 See the [changelog](https://github.com/ZeroMarker/edgecut/blob/main/CHANGELOG.md) for what changed in this release.
 
 ## Usage
