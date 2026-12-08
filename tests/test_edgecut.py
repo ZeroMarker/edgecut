@@ -314,6 +314,40 @@ class EdgecutTests(unittest.TestCase):
             '-show_entries', 'stream=codec_tag_string', '-of', 'json', str(output)], timeout=30))
         self.assertEqual(info['streams'][0]['codec_tag_string'], 'avc1')
 
+    def test_explicit_ffmpeg_and_ffprobe_paths_in_cut_and_cut_many(self):
+        ffmpeg_bin = Path(shutil.which('ffmpeg'))
+        ffprobe_bin = Path(shutil.which('ffprobe'))
+        source = self.directory / 'explicit-paths.mp4'
+        make_video(source)
+
+        single_commands = []
+        def record_single(command, engine):
+            single_commands.append(command[0])
+            return edgecut.run_quietly(command, engine)
+
+        single_work = self.directory / 'explicit-single'
+        single_work.mkdir()
+        clip = edgecut.cut(source, 0.37, 5.62, single_work, run=record_single,
+                           ffmpeg_path=ffmpeg_bin, ffprobe_path=ffprobe_bin)
+        self.assert_exact_clip(clip, source, 0.37, 5.62, copied=100)
+        self.assertTrue(single_commands)
+        self.assertTrue(all(cmd == str(ffmpeg_bin) for cmd in single_commands))
+
+        batch_commands = []
+        def record_batch(command, engine):
+            batch_commands.append(command[0])
+            return edgecut.run_quietly(command, engine)
+        record_batch.parallel_safe = True
+
+        batch_work = self.directory / 'explicit-batch'
+        clips = edgecut.cut_many(source, [(0.37, 5.62), (1.2, 6.4)], batch_work, run=record_batch, jobs=2,
+                                 ffmpeg_path=ffmpeg_bin, ffprobe_path=ffprobe_bin)
+        self.assertEqual(len(clips), 2)
+        self.assert_exact_clip(clips[0], source, 0.37, 5.62, copied=100)
+        self.assert_exact_clip(clips[1], source, 1.2, 6.4, copied=100)
+        self.assertTrue(batch_commands)
+        self.assertTrue(all(cmd == str(ffmpeg_bin) for cmd in batch_commands))
+
 
 if __name__ == '__main__':
     unittest.main()

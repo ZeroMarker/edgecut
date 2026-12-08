@@ -1,6 +1,6 @@
 # edgecut
 
-English | [简体中文](docs/zh-CN/README.md)
+English | [简体中文](https://github.com/ZeroMarker/edgecut/blob/main/docs/zh-CN/README.md)
 
 Frame-accurate clips from H.264 and HEVC videos in seconds. edgecut copies the original video between keyframes and re-encodes only the few frames at each edge of the cut, so almost every frame of the clip is bit-identical to the source.
 
@@ -25,7 +25,7 @@ pipx install edgecut
 Or copy `edgecut.py` into your project.
 
 For a reproducible installation, use `uv tool install edgecut==0.3.0`.
-See the [changelog](CHANGELOG.md) for what changed in this release.
+See the [changelog](https://github.com/ZeroMarker/edgecut/blob/main/CHANGELOG.md) for what changed in this release.
 
 ## Usage
 
@@ -82,6 +82,11 @@ Both APIs accept optional `run(argv, engine) -> (returncode, output)` and
 `event(status, **details)` callbacks. Set `run.parallel_safe = True` on a custom
 runner that supports concurrent calls. Batch events include a zero-based `cut`
 index and may arrive concurrently.
+
+Both APIs also accept optional keyword-only `ffmpeg_path` and `ffprobe_path`
+arguments (`str` or `Path`) to use bundled or non-default binaries across
+probing, cutting, and verification. Omitting either argument or passing `None`
+resolves the tool via `PATH`.
 
 Times use the source's absolute presentation timestamps. For sources with a nonzero
 start time (common in MPEG-TS), include that offset in `START` and `END`; inspect it
@@ -156,5 +161,5 @@ and branch coverage with `coverage.py` and requires at least 95% combined covera
 
 MIT
 
-Release maintainers: see [RELEASING.md](RELEASING.md) for packaging checks and the
+Release maintainers: see [RELEASING.md](https://github.com/ZeroMarker/edgecut/blob/main/RELEASING.md) for packaging checks and the
 PyPI Trusted Publishing workflow.

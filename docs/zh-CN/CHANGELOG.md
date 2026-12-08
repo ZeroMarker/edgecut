@@ -4,8 +4,13 @@
 
 ## 未发布（Unreleased）
 
+### 新增
+
+- `cut()` 与 `cut_many()` 新增可选的仅关键字参数 `ffmpeg_path` 和 `ffprobe_path`（支持 `str`、`Path` 或传入 `None` 回退至 `PATH`），支持在探测、剪辑和校验全流程中使用显式指定的 FFmpeg/FFprobe 可执行文件。
+
 ### 修复
 
+- `first_nal_type()` 现会检查 `ffmpeg` 退出码，失败时直接抛出包含错误信息的 `Unsupported`，不再静默返回 `None`。
 - CLI 现会先将成品片段暂存到解析后目标路径同级的临时目录，仅在复制成功后原子替换目标文件，避免复制中断时用不完整数据覆盖已有的输出文件。
 - `verify()` 遇到非数字 `duration`（如 `'N/A'`）以及 `ffprobe` 输出缺少 `packets` 键时，现统一转为 `CutFailed` / `Unsupported`，避免抛出未捕获的 `ValueError` / `KeyError`。
 - 剪辑启动前拒绝路径中包含 `|` 的工作目录（避免与 FFmpeg `concat:` 协议分隔符冲突），并在 CLI 传入已有目录作为 `OUTPUT` 时提前快速失败。

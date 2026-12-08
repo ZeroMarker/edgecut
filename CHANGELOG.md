@@ -4,8 +4,16 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 ## Unreleased
 
+### Added
+
+- Optional keyword-only `ffmpeg_path` and `ffprobe_path` arguments on `cut()`
+  and `cut_many()` (accepting `str`, `Path`, or `None` to fall back to `PATH`)
+  for using explicit or bundled FFmpeg/FFprobe executables across all stages.
+
 ### Fixed
 
+- `first_nal_type()` now checks `ffmpeg`'s exit code and raises `Unsupported`
+  with the failure output instead of silently returning `None`.
 - CLI now stages the finished clip in a temporary directory next to the resolved
   output path and replaces the destination only after the copy succeeds, so an
   interrupted copy no longer overwrites an existing output file with partial

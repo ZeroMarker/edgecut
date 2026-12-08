@@ -65,6 +65,27 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(edgecut.Unsupported, 'keyframe.*over 3 seconds'):
                 edgecut.first_nal_type('source', 'h264', 1, timeout=3)
 
+    def test_nal_read_failure_rejects_source(self):
+        with patch('edgecut.subprocess.run',
+                   return_value=subprocess.CompletedProcess([], 1, b'', b'cannot open stream')):
+            with self.assertRaisesRegex(edgecut.Unsupported, 'reading the keyframe failed: cannot open stream'):
+                edgecut.first_nal_type('source', 'h264', 1)
+
+    def test_explicit_tool_paths_and_none_defaults(self):
+        custom_ffprobe = Path('/custom/bin/ffprobe')
+        custom_ffmpeg = Path('/custom/bin/ffmpeg')
+        with patch('edgecut.subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'{}', b'')) as run:
+            edgecut.ffprobe(['clip.mp4'], ffprobe_path=custom_ffprobe)
+            self.assertEqual(run.call_args.args[0][0], str(custom_ffprobe))
+            edgecut.ffprobe(['clip.mp4'], ffprobe_path=None)
+            self.assertEqual(run.call_args.args[0][0], 'ffprobe')
+        with patch('edgecut.subprocess.run',
+                   return_value=subprocess.CompletedProcess([], 0, b'\x00\x00\x01\x65x', b'')) as run:
+            self.assertEqual(edgecut.first_nal_type('source', 'h264', 0, ffmpeg_path=custom_ffmpeg), 5)
+            self.assertEqual(run.call_args.args[0][0], str(custom_ffmpeg))
+            self.assertEqual(edgecut.first_nal_type('source', 'h264', 0, ffmpeg_path=None), 5)
+            self.assertEqual(run.call_args.args[0][0], 'ffmpeg')
+
 
 class PlanTests(unittest.TestCase):
     def setUp(self):
@@ -235,7 +256,7 @@ class FallbackTests(unittest.TestCase):
                 'first_frame': Fraction(0), 'k1': Fraction(0), 'k2': Fraction(1)}
         run = Mock(return_value=(0, ''))
         run.parallel_safe = False
-        mux = Mock(side_effect=lambda source, p, work, parts, tag=None: ['mux', tag or 'hvc1'])
+        mux = Mock(side_effect=lambda source, p, work, parts, tag=None, **_: ['mux', tag or 'hvc1'])
         verify = Mock(side_effect=[edgecut.CutFailed('decode errors near a join: bad RPS'), None])
         with patch.multiple(edgecut,
                             plan=Mock(return_value=plan),

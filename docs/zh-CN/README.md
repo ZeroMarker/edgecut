@@ -71,6 +71,8 @@ paths = edgecut.cut_many("movie.mp4", [(0.37, 2.37), (3.37, 5.37)], "batch", job
 
 两个 API 均接受可选的 `run(argv, engine) -> (returncode, output)` 和 `event(status, **details)` 回调。如果自定义 runner 支持并发调用，可在其上设置 `run.parallel_safe = True`。批量事件包含从 0 开始的 `cut` 索引，且可能并发到达。
 
+两个 API 还支持可选的仅关键字参数 `ffmpeg_path` 与 `ffprobe_path`（接受 `str` 或 `Path`），用于在探测、剪辑与校验全流程中显式指定可执行文件路径。省略参数或传入 `None` 时默认通过 `PATH` 查找。
+
 时间参数使用源文件的绝对显示时间戳（PTS）。对于起始时间非零的源文件（常见于 MPEG-TS），需在 `START` 和 `END` 中包含该偏移；可用以下命令查看起始时间：
 `ffprobe -v error -show_entries format=start_time -of default=nw=1 SOURCE`。
 CLI 会精确解析小数时间；Python 调用方可直接传入 `Fraction`，传入 `float` 时会按其十进制字面值精确解释。
