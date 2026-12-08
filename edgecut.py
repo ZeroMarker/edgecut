@@ -136,7 +136,7 @@ def plan(source, start, end):
     seek, preroll = s, Fraction(1)
     while True:
         listed = ffprobe(['-select_streams', str(video['index']), '-read_intervals', f'{seconds(seek)}%{seconds(e + 3)}',
-                          '-show_entries', 'packet=pts,flags', str(source)], timeout=600)['packets']
+                          '-show_entries', 'packet=pts,flags', str(source)], timeout=600).get('packets', [])
         # Packets in decode order. Only PTS is used: Matroska stores no DTS.
         if any(p.get('pts') is None for p in listed):
             raise Unsupported('packets without timestamps')
@@ -254,7 +254,8 @@ def edge_command(source, p, work, name, first, frames, delay):
 
 def body_timing(work):
     """(first PTS - first DTS, last DTS) of the copied body, in source seconds."""
-    packets = ffprobe(['-show_entries', 'packet=pts_time,dts_time', str(work / 'body.ts')], error=CutFailed)['packets']
+    packets = ffprobe(['-show_entries', 'packet=pts_time,dts_time', str(work / 'body.ts')],
+                      error=CutFailed).get('packets', [])
     if not packets:
         raise CutFailed('the copied body is empty')
     first, last = packets[0], packets[-1]
@@ -307,9 +308,13 @@ def verify(p, output, run, strict=False):
     expected = p['head_frames'] + p['body_frames'] + p['tail_frames']
     if count != expected:
         raise CutFailed(f'output has {count} video frames instead of {expected}')
-    duration = float(info.get('format', {}).get('duration', 'nan'))
+    raw_duration = info.get('format', {}).get('duration', 'nan')
+    try:
+        duration = float(raw_duration)
+    except (TypeError, ValueError):
+        duration = float('nan')
     if not abs(duration - float(p['end'] - p['start'])) <= 0.5:
-        raise CutFailed(f"output lasts {duration} seconds instead of {float(p['end'] - p['start'])}")
+        raise CutFailed(f"output lasts {raw_duration} seconds instead of {float(p['end'] - p['start'])}")
     # The join must not reorder or rewind container timestamps. Checking the
     # packets is stronger than trusting the decoder's stderr, which also emits
     # harmless muxer warnings for some sources.
@@ -347,6 +352,8 @@ def check_source_path(source, output):
 
 
 def check_work_paths(source, work):
+    if '|' in str(work):
+        raise CutFailed('work directory path must not contain "|"')
     for name in ('body.ts', 'head.ts', 'tail.ts', 'clip.mp4'):
         check_source_path(source, work / name)
 
@@ -482,12 +489,14 @@ def main(argv=None):
 
     try:
         check_source_path(args.source, args.output)
+        output = args.output.resolve()
+        if output.is_dir():
+            raise CutFailed('output path is a directory')
         with tempfile.TemporaryDirectory(prefix='edgecut-') as work:
             clip = cut(
                 args.source, args.start, args.end, work,
                 run, event, strict=args.strict,
             )
-            output = args.output.resolve()
             with tempfile.TemporaryDirectory(
                 prefix='.edgecut-', dir=output.parent,
             ) as staging:

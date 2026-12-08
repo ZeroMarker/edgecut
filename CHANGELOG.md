@@ -10,6 +10,12 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
   output path and replaces the destination only after the copy succeeds, so an
   interrupted copy no longer overwrites an existing output file with partial
   data.
+- Handle non-numeric `duration` values (such as `'N/A'`) in `verify()` and
+  missing `packets` keys in `ffprobe` output as `CutFailed` / `Unsupported`
+  instead of uncaught `ValueError` / `KeyError`.
+- Reject work directory paths containing `|` before starting a cut (avoiding
+  FFmpeg `concat:` protocol delimiter collisions) and fail fast in the CLI when
+  `OUTPUT` is an existing directory.
 
 ## 0.3.0
 

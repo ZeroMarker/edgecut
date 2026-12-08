@@ -7,6 +7,8 @@
 ### 修复
 
 - CLI 现会先将成品片段暂存到解析后目标路径同级的临时目录，仅在复制成功后原子替换目标文件，避免复制中断时用不完整数据覆盖已有的输出文件。
+- `verify()` 遇到非数字 `duration`（如 `'N/A'`）以及 `ffprobe` 输出缺少 `packets` 键时，现统一转为 `CutFailed` / `Unsupported`，避免抛出未捕获的 `ValueError` / `KeyError`。
+- 剪辑启动前拒绝路径中包含 `|` 的工作目录（避免与 FFmpeg `concat:` 协议分隔符冲突），并在 CLI 传入已有目录作为 `OUTPUT` 时提前快速失败。
 
 ## 0.3.0
 

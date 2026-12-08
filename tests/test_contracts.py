@@ -89,8 +89,10 @@ class PlanTests(unittest.TestCase):
                     edgecut.plan('source', 0, 3)
 
     def test_missing_timestamps_and_empty_range(self):
-        for packets, message in [([{'flags': 'K'}], 'without timestamps'), ([], 'no frames in range')]:
-            with self.subTest(packets=packets), patch('edgecut.ffprobe', side_effect=[self.info, {'packets': packets}]):
+        for payload, message in [({'packets': [{'flags': 'K'}]}, 'without timestamps'),
+                                 ({'packets': []}, 'no frames in range'),
+                                 ({}, 'no frames in range')]:
+            with self.subTest(payload=payload), patch('edgecut.ffprobe', side_effect=[self.info, payload]):
                 with self.assertRaisesRegex(edgecut.Unsupported, message):
                     edgecut.plan('source', 0, 3)
 
@@ -143,7 +145,8 @@ class VerificationTests(unittest.TestCase):
         for streams, duration, message in [([], '2', 'video frames'),
                 ([{'codec_type': 'video', 'nb_read_packets': '49'}], '2', 'video frames'),
                 ([{'codec_type': 'video', 'nb_read_packets': '50'}], '4', 'output lasts'),
-                ([{'codec_type': 'video', 'nb_read_packets': '50'}], 'nan', 'output lasts')]:
+                ([{'codec_type': 'video', 'nb_read_packets': '50'}], 'nan', 'output lasts'),
+                ([{'codec_type': 'video', 'nb_read_packets': '50'}], 'N/A', 'output lasts')]:
             runner = Mock()
             with self.subTest(streams=streams, duration=duration), patch('edgecut.ffprobe', return_value={
                     'streams': streams, 'format': {'duration': duration}}):
@@ -211,9 +214,10 @@ class VerificationTests(unittest.TestCase):
         runner.assert_not_called()
 
     def test_empty_copied_body_is_failure(self):
-        with patch('edgecut.ffprobe', return_value={'packets': []}):
-            with self.assertRaisesRegex(edgecut.CutFailed, 'copied body is empty'):
-                edgecut.body_timing(Path('/unused'))
+        for payload in ({'packets': []}, {}):
+            with self.subTest(payload=payload), patch('edgecut.ffprobe', return_value=payload):
+                with self.assertRaisesRegex(edgecut.CutFailed, 'copied body is empty'):
+                    edgecut.body_timing(Path('/unused'))
 
 
 class MuxTests(unittest.TestCase):
@@ -296,6 +300,13 @@ class WorkPathTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b'original source')
 
 
+    def test_cut_rejects_work_directory_with_pipe_character(self):
+        with patch('edgecut.plan') as plan:
+            with self.assertRaisesRegex(edgecut.CutFailed, r'must not contain "\|"'):
+                edgecut.cut('source.mp4', 0, 2, Path('/tmp/work|bad'))
+        plan.assert_not_called()
+
+
 class CommandLineTests(unittest.TestCase):
     def test_source_cannot_be_overwritten_via_same_path_or_alias(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -375,6 +386,19 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertEqual(output.read_bytes(), b"old output")
             self.assertCountEqual(root.iterdir(), [source, rendered, output])
+
+
+    def test_directory_output_fails_before_starting_cut(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'source.mp4'
+            source.write_bytes(b'source')
+            out_dir = root / 'outdir'
+            out_dir.mkdir()
+            with patch('edgecut.cut') as cut, redirect_stderr(io.StringIO()):
+                status = edgecut.main([str(source), '0', '3', str(out_dir)])
+            self.assertEqual(status, 1)
+            cut.assert_not_called()
 
 
 if __name__ == '__main__':
