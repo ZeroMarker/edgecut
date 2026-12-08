@@ -1,5 +1,16 @@
 # Changelog
 
+English | [简体中文](docs/zh-CN/CHANGELOG.md)
+
+## Unreleased
+
+### Fixed
+
+- CLI now stages the finished clip in a temporary directory next to the resolved
+  output path and replaces the destination only after the copy succeeds, so an
+  interrupted copy no longer overwrites an existing output file with partial
+  data.
+
 ## 0.3.0
 
 ### Added

@@ -1,5 +1,7 @@
 # edgecut
 
+English | [简体中文](docs/zh-CN/README.md)
+
 Frame-accurate clips from H.264 and HEVC videos in seconds. edgecut copies the original video between keyframes and re-encodes only the few frames at each edge of the cut, so almost every frame of the clip is bit-identical to the source.
 
 It is a single Python file with no dependencies beyond the standard library. All video work is done by the `ffmpeg` and `ffprobe` command-line tools.
@@ -34,6 +36,7 @@ edgecut [-v] [--strict] SOURCE START END OUTPUT
 - `START` and `END` are seconds, `MM:SS` or `HH:MM:SS` (fractions allowed). The clip holds every frame shown in [START, END) on the source timeline.
 - `OUTPUT` is an MP4 file with the video tagged `avc1` (or `hvc1`/`hev1` for HEVC), `+faststart`, and timestamps starting at 0.
 - The CLI rejects an output that refers to the source file, including symbolic and hard links.
+- Existing output files are preserved on failure: the CLI stages the finished clip next to the destination and replaces it only after the copy succeeds.
 - `-v` prints the plan and every FFmpeg command.
 - `--strict` rejects any decoder diagnostics and requires a decode timestamp (DTS) on every video packet. DTS must strictly increase in packet order. Default verification rejects backwards DTS, allows equal DTS, and tolerates known-benign warnings.
 - Exit status: `0` success, `2` source or range not supported (nothing was written; use a full re-encode), `1` a step or the output check failed.

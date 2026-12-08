@@ -1,5 +1,7 @@
 # Releasing edgecut
 
+English | [简体中文](docs/zh-CN/RELEASING.md)
+
 The release workflow builds a source distribution and a wheel, checks their
 metadata and installation, and runs the FFmpeg tests on Python 3.9 and 3.14.
 Pushes to `main` and pull requests run these checks without publishing.
