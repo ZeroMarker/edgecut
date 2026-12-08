@@ -348,6 +348,30 @@ class EdgecutTests(unittest.TestCase):
         self.assertTrue(batch_commands)
         self.assertTrue(all(cmd == str(ffmpeg_bin) for cmd in batch_commands))
 
+    def test_attached_pic_before_video_stream(self):
+        clean_source = self.directory / 'clean-source.mp4'
+        make_video(clean_source)
+        source = self.directory / 'with-cover-art.mp4'
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-nostdin',
+            '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=0.04',
+            '-i', str(clean_source),
+            '-map', '0:v:0', '-map', '1:v:0', '-map', '1:a:0',
+            '-c:v:0', 'mjpeg', '-frames:v:0', '1',
+            '-c:v:1', 'copy', '-c:a', 'copy',
+            '-disposition:v:0', 'attached_pic',
+            str(source),
+        ], check=True, capture_output=True, timeout=30)
+        info = json.loads(subprocess.check_output([
+            'ffprobe', '-v', 'error', '-show_entries', 'stream=index,codec_name:stream_disposition=attached_pic',
+            '-of', 'json', str(source),
+        ], timeout=30))
+        self.assertEqual(info['streams'][0]['disposition']['attached_pic'], 1)
+        self.assertEqual(info['streams'][1]['codec_name'], 'h264')
+
+        output, _ = self.cut(source, 0.37, 5.62)
+        self.assert_exact_clip(output, clean_source, 0.37, 5.62, copied=100)
+
 
 if __name__ == '__main__':
     unittest.main()

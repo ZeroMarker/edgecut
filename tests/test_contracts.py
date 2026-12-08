@@ -3,6 +3,7 @@ import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from fractions import Fraction
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -86,6 +87,16 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(edgecut.first_nal_type('source', 'h264', 0, ffmpeg_path=None), 5)
             self.assertEqual(run.call_args.args[0][0], 'ffmpeg')
 
+    def test_first_nal_type_maps_requested_stream_or_defaults_to_first_video(self):
+        with patch('edgecut.subprocess.run',
+                   return_value=subprocess.CompletedProcess([], 0, b'\x00\x00\x01\x65x', b'')) as run:
+            self.assertEqual(edgecut.first_nal_type('source', 'h264', 0), 5)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('-map') + 1], '0:v:0')
+            self.assertEqual(edgecut.first_nal_type('source', 'h264', 0, stream=1), 5)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('-map') + 1], '0:1')
+
 
 class PlanTests(unittest.TestCase):
     def setUp(self):
@@ -155,6 +166,39 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p['head_frames'], 15)  # pts 10..24
         self.assertEqual(p['body_frames'], 23)  # pts 25..47
         self.assertEqual(p['tail_frames'], 12)  # pts 48..59
+
+    def test_attached_pic_before_video_stream_probes_selected_stream_nal(self):
+        info = {
+            'streams': [
+                {'index': 0, 'codec_type': 'video', 'codec_name': 'mjpeg', 'disposition': {'attached_pic': 1}},
+                {'index': 1, 'codec_type': 'video', 'codec_name': 'h264', 'pix_fmt': 'yuv420p',
+                 'time_base': '1/10', 'start_time': '0', 'duration': '5', 'disposition': {'attached_pic': 0}},
+            ],
+            'format': {'start_time': '0', 'duration': '5'},
+        }
+        packets = {'packets': [
+            {'pts': 0, 'flags': 'K'}, {'pts': 5, 'flags': ''},
+            {'pts': 10, 'flags': 'K'}, {'pts': 15, 'flags': ''},
+            {'pts': 20, 'flags': ''}, {'pts': 25, 'flags': 'K'},
+            {'pts': 30, 'flags': ''},
+        ]}
+        seen_maps = []
+
+        def fake_run(command, **kwargs):
+            if command[0] == 'ffprobe':
+                payload = packets if '-read_intervals' in command else info
+                return subprocess.CompletedProcess(command, 0, json.dumps(payload).encode(), b'')
+            target = command[command.index('-map') + 1]
+            seen_maps.append(target)
+            if target == '0:v:0':
+                return subprocess.CompletedProcess(command, 1, b'', b'Codec mjpeg is not supported by h264_mp4toannexb')
+            return subprocess.CompletedProcess(command, 0, b'\x00\x00\x01\x65x', b'')
+
+        with patch('edgecut.subprocess.run', side_effect=fake_run):
+            p = edgecut.plan('cover-art.mp4', 0, 3)
+        self.assertEqual(p['video']['index'], 1)
+        self.assertTrue(seen_maps)
+        self.assertEqual(set(seen_maps), {'0:1'})
 
 
 class VerificationTests(unittest.TestCase):
