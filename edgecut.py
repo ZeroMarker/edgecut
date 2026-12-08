@@ -483,7 +483,17 @@ def main(argv=None):
     try:
         check_source_path(args.source, args.output)
         with tempfile.TemporaryDirectory(prefix='edgecut-') as work:
-            shutil.copyfile(cut(args.source, args.start, args.end, work, run, event, strict=args.strict), args.output)
+            clip = cut(
+                args.source, args.start, args.end, work,
+                run, event, strict=args.strict,
+            )
+            output = args.output.resolve()
+            with tempfile.TemporaryDirectory(
+                prefix='.edgecut-', dir=output.parent,
+            ) as staging:
+                candidate = Path(staging) / 'clip.mp4'
+                shutil.copyfile(clip, candidate)
+                candidate.replace(output)
     except Unsupported as exc:
         print(f'edgecut: not supported: {exc} (use a full re-encode instead)', file=sys.stderr)
         return 2
