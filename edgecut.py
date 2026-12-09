@@ -90,13 +90,13 @@ def ffprobe(args, timeout=120, error=Unsupported, *, ffprobe_path=None):
         raise error('ffprobe returned invalid JSON') from None
 
 
-def first_nal_type(source, codec, at, timeout=120, *, ffmpeg_path=None):
+def first_nal_type(source, codec, at, timeout=120, *, stream='v:0', ffmpeg_path=None):
     """Type of the first picture NAL unit of the keyframe at `at` seconds."""
     bsf = 'h264_mp4toannexb' if codec == 'h264' else 'hevc_mp4toannexb'
     try:
         result = subprocess.run([tool_path(ffmpeg_path, 'ffmpeg'), '-v', 'error', '-nostdin', '-seek_timestamp', '1',
                                  '-ss', seconds(at + EPSILON), '-i', str(source),
-                                 '-map', '0:v:0', '-c', 'copy', '-copypriorss', '1', '-bsf:v', bsf, '-frames:v', '1',
+                                 '-map', f'0:{stream}', '-c', 'copy', '-copypriorss', '1', '-bsf:v', bsf, '-frames:v', '1',
                                  '-f', codec, '-'], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Unsupported(f'reading the keyframe at {float(at)} took over {timeout} seconds') from None
@@ -164,7 +164,7 @@ def plan(source, start, end, *, ffmpeg_path=None, ffprobe_path=None):
     safe_nals = IDR_TYPES[codec] | CRA_TYPES[codec]
 
     def read_nal(i):
-        return first_nal_type(source, codec, packets[i][0], ffmpeg_path=ffmpeg_path)
+        return first_nal_type(source, codec, packets[i][0], stream=video['index'], ffmpeg_path=ffmpeg_path)
 
     def key_nal(i):
         if i not in nals:
