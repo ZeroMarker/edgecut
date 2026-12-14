@@ -2,6 +2,30 @@
 
 English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
+## Unreleased
+
+### Added
+
+- Full re-encode fallback and forced re-encode modes via `mode='smart' | 'auto' | 'reencode'`
+  on `plan()`, `cut()`, and `cut_many()`, and `--mode {smart,auto,reencode}` on the CLI
+  (default remains `smart`). `auto` falls back to a frame-accurate H.264 `yuv420p`
+  re-encode for unsupported codecs (including AVI/MPEG-4 without packet PTS via
+  `best_effort_timestamp`), short single-GOP clips, and open-GOP sources, while still
+  rejecting invalid sources and ranges with `Unsupported` (exit `2`).
+- Optional `crf` (default `23`), `preset` (default `veryfast`), and `bitrate` (mutually
+  exclusive with `crf`) encoder controls for re-encode mode in both the Python API and
+  CLI (`--crf`, `--preset`, `--bitrate`).
+- CLI `--ffmpeg` and `--ffprobe` flags to override executable paths without relying on `PATH`.
+- Rotation display-matrix preservation in smart mode: rotated H.264/HEVC sources are now
+  smart-cut instead of rejected (edges encode with `-noautorotate` and mux re-applies
+  `-display_rotation:v:0`); `reencode` mode continues to bake rotation via FFmpeg autorotation.
+
+### Fixed
+
+- `plan()` now passes the selected video stream index to `first_nal_type()`, fixing
+  probing on MP4 files where an `attached_pic` cover-art stream appears before the
+  primary video stream.
+
 ## 0.4.0
 
 ### Added

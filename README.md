@@ -111,9 +111,11 @@ clip               [head)[      body       )[tail)
 
 1. **Plan** with ffprobe, without decoding. List the video packets from the keyframe before `start` to 3 s past `end` (with B-frames, frames shown just before `end` can come later in decode order). K1 is the first IDR or HEVC CRA keyframe at or after `start`, K2 the last at or before `end`; the NAL unit type of each candidate is checked (H.264 5, HEVC 19/20/21). For HEVC open-GOP `CRA` (NAL 21) keyframes, leading RASL pictures (`pts < K1`) are dropped from the copied body and re-encoded in `head`, while `K2` shifts before any leading pictures decoded after the ending CRA so they are re-encoded in `tail`. The clip is rejected if it has fewer than two safe keyframes or any packet violates the `[K1, K2)` boundary.
 2. **Body.** Stream-copy [K1, K2) to MPEG-TS with the source timestamps and in-band parameter sets.
-3. **Head and tail.** Re-encode [start, K1) and [K2, end) with libx264 (`veryfast`, CRF 16) or libx265 (`superfast`, CRF 18), without B-frames, matching the source pixel format, H.264 profile, colour properties and time base. Standalone cuts encode both edges concurrently with the default runner. CLI verbose mode processes them sequentially. Edge DTS is shifted using the reorder delay measured in the copied body so timestamps stay in decode order across both joins.
-4. **Mux.** Concatenate the TS parts, add the source audio (AAC/MP3 copied, others encoded to AAC), shift the first frame to 0, and write MP4 without chapters or metadata. HEVC output is first tagged `hvc1`. If decode verification fails near a join, edgecut remuxes once as `hev1` and verifies again.
+3. **Head and tail.** Re-encode [start, K1) and [K2, end) with libx264 (`veryfast`, CRF 16) or libx265 (`superfast`, CRF 18), without B-frames, matching the source pixel format, H.264 profile, colour properties and time base (using `-noautorotate` for rotated sources so coded dimensions match `body`). Standalone cuts encode both edges concurrently with the default runner. CLI verbose mode processes them sequentially. Edge DTS is shifted using the reorder delay measured in the copied body so timestamps stay in decode order across both joins.
+4. **Mux.** Concatenate the TS parts (re-applying `-display_rotation:v:0` when the source carries rotation metadata), add the source audio (AAC/MP3 copied, others encoded to AAC), shift the first frame to 0, and write MP4 without chapters or metadata. HEVC output is first tagged `hvc1`. If decode verification fails near a join, edgecut remuxes once as `hev1` and verifies again.
 5. **Check.** Compare the video packet count and duration with the plan, check video DTS order, and decode a two-second window at the start and around each join. The duration must be within 0.5 s of the requested clip.
+
+In `auto` (when smart cutting is unsuitable) or `reencode` mode, steps 2–4 are replaced by a single frame-accurate libx264 `yuv420p` encode of `[start, end)` directly to MP4 (preserving the same audio handling and `verify()` checks).
 
 Input seeks use absolute timestamps (`-seek_timestamp 1`). Matroska seeks to a cue,
 while MPEG-TS can land inside a GOP; the planner backs up until it includes a
@@ -145,7 +147,7 @@ On real 1080p–1440p sources (MP4 and MKV, clips of 28–140 s), compared with 
 python3 -m unittest discover -s tests -v
 ```
 
-The tests generate short videos with FFmpeg and compare every decoded frame of each clip with the source range: H.264 with B-frames, HEVC (closed-GOP and open-GOP), 10-bit, Matroska, clips starting at 0, and start/end exactly on keyframes. They also check rejection of unsupported sources and errors from failed steps.
+The tests generate short videos with FFmpeg and compare every decoded frame of each clip with the source range: H.264 with B-frames, HEVC (closed-GOP and open-GOP), 10-bit, rotated sources, MPEG-4/Xvid AVI, short single-GOP clips, Matroska, clips starting at 0, and start/end exactly on keyframes. They also check rejection of unsupported sources and errors from failed steps.
 
 They verify every copied body frame at its original position, presentation timestamps,
 increasing DTS across joins, edge-frame quality (PSNR), AAC/MP3 packet hashes and audio

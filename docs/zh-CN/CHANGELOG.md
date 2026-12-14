@@ -2,6 +2,19 @@
 
 [English](../../CHANGELOG.md) | 简体中文
 
+## 未发布
+
+### 新增
+
+- `plan()`、`cut()`、`cut_many()` 新增 `mode='smart' | 'auto' | 'reencode'` 参数，CLI 新增 `--mode {smart,auto,reencode}`（默认保持 `smart`）。`auto` 模式在遇到不支持的编解码器（含缺失 packet PTS 的 AVI/MPEG-4，通过 `best_effort_timestamp` 精确统计帧）、单 GOP 短片段或开放 GOP 源时自动回退为帧精确的 H.264 `yuv420p` 全量重编码，同时对无效源文件或越界/空区间继续抛出 `Unsupported`（退出码 `2`）。
+- Python API 与 CLI 新增重编码质量控制参数：`crf` / `--crf`（默认 `23`）、`preset` / `--preset`（默认 `veryfast`）、`bitrate` / `--bitrate`（与 `crf` 互斥）。
+- CLI 新增 `--ffmpeg` 与 `--ffprobe` 参数，支持显式指定可执行文件路径而无需依赖 `PATH`。
+- smart 模式支持保留旋转显示矩阵元数据：带旋转信息的 H.264/HEVC 源不再被拒绝（边缘段使用 `-noautorotate` 保持编码尺寸，封装时通过 `-display_rotation:v:0` 写回旋转矩阵）；`reencode` 模式继续通过 FFmpeg 自动旋转烘焙画面方向。
+
+### 修复
+
+- `plan()` 现将选中的视频流索引传递给 `first_nal_type()`，修复 MP4 中封面图（`attached_pic`）位于主视频流之前时关键帧探测失败的问题。
+
 ## 0.4.0
 
 ### 新增
