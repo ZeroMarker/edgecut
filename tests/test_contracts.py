@@ -112,13 +112,28 @@ class PlanTests(unittest.TestCase):
                 runner.assert_not_called()
                 self.assertEqual(probe.call_count, 1)
 
-    def test_no_video_and_rotated_video(self):
+    def test_no_video_is_rejected(self):
         for streams, message in [([], 'no video'),
-                                 ([dict(self.video, disposition={'attached_pic': 1})], 'no video'),
-                                 ([dict(self.video, side_data_list=[{'rotation': 90}])], 'rotated video')]:
+                                 ([dict(self.video, disposition={'attached_pic': 1})], 'no video')]:
             with self.subTest(streams=streams), patch('edgecut.ffprobe', return_value=dict(self.info, streams=streams)):
                 with self.assertRaisesRegex(edgecut.Unsupported, message):
                     edgecut.plan('source', 0, 3)
+
+    def test_rotated_video_preserves_rotation_in_smart_plan_and_commands(self):
+        rot_info = {'streams': [dict(self.video, pix_fmt='yuv420p', side_data_list=[{'rotation': -90}])],
+                    'format': {'duration': '8'}}
+        packets = [{'pts': i, 'flags': 'K' if i % 25 == 0 else ''} for i in range(75)]
+        with patch('edgecut.ffprobe', side_effect=[rot_info, {'packets': packets}]), \
+                patch('edgecut.first_nal_type', return_value=5):
+            p = edgecut.plan('rot.mp4', Fraction(10, 25), Fraction(60, 25))
+        self.assertEqual(p['mode'], 'smart')
+        self.assertEqual(p['rotation'], -90)
+        edge_cmd = edgecut.edge_command('rot.mp4', p, Path('/work'), 'head', p['first_frame'], p['head_frames'], 0)
+        self.assertIn('-noautorotate', edge_cmd)
+        self.assertLess(edge_cmd.index('-noautorotate'), edge_cmd.index('-i'))
+        mux_cmd = edgecut.mux_command('rot.mp4', p, Path('/work'), ['head', 'body', 'tail'])
+        self.assertEqual(mux_cmd[mux_cmd.index('-display_rotation:v:0') + 1], '-90')
+        self.assertLess(mux_cmd.index('-display_rotation:v:0'), mux_cmd.index('-i'))
 
     def test_missing_timestamps_and_empty_range(self):
         for payload, message in [({'packets': [{'flags': 'K'}]}, 'without timestamps'),
@@ -211,15 +226,6 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p['codec'], 'h264')
         self.assertEqual(p['frames'], 75)
         self.assertIn('unsupported video codec mpeg4', p['fallback_reason'])
-        read_nal.assert_not_called()
-
-        # Rotated video
-        rot_info = {'streams': [dict(self.video, side_data_list=[{'rotation': 90}])], 'format': {'duration': '8'}}
-        with patch('edgecut.ffprobe', side_effect=[rot_info, {'packets': packets}]), \
-                patch('edgecut.first_nal_type') as read_nal:
-            p = edgecut.plan('rot.mp4', 0, 3, mode='auto')
-        self.assertEqual(p['mode'], 'reencode')
-        self.assertEqual(p['fallback_reason'], 'rotated video')
         read_nal.assert_not_called()
 
         # Fewer than two safe keyframes
@@ -553,9 +559,12 @@ class CommandLineTests(unittest.TestCase):
 
             with patch('edgecut.cut', return_value=source) as cut, redirect_stderr(io.StringIO()):
                 self.assertEqual(edgecut.main(['--mode', 'reencode', '--bitrate', '2M',
+                                               '--ffmpeg', '/custom/bin/ffmpeg', '--ffprobe', '/custom/bin/ffprobe',
                                                str(source), '0', '3', str(output)]), 0)
             self.assertEqual(cut.call_args.kwargs['mode'], 'reencode')
             self.assertEqual(cut.call_args.kwargs['bitrate'], '2M')
+            self.assertEqual(cut.call_args.kwargs['ffmpeg_path'], '/custom/bin/ffmpeg')
+            self.assertEqual(cut.call_args.kwargs['ffprobe_path'], '/custom/bin/ffprobe')
 
             with patch('edgecut.cut') as cut, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
                 edgecut.main(['--mode', 'reencode', '--crf', '20', '--bitrate', '2M',

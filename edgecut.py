@@ -145,11 +145,8 @@ def plan(source, start, end, *, mode='smart', ffmpeg_path=None, ffprobe_path=Non
     if not max(0, origin) <= s < e <= limit:
         raise Unsupported(f'range is outside the source duration {duration}')
     codec = video.get('codec_name')
-    fallback_reason = None
-    if codec not in CODECS:
-        fallback_reason = f'unsupported video codec {codec}'
-    elif any(side.get('rotation') for side in video.get('side_data_list', [])):
-        fallback_reason = 'rotated video'
+    rotation = next((side.get('rotation') for side in video.get('side_data_list', []) if side.get('rotation')), None)
+    fallback_reason = f'unsupported video codec {codec}' if codec not in CODECS else None
     if mode == 'smart' and fallback_reason:
         raise Unsupported(fallback_reason)
     base = Fraction(video['time_base'])
@@ -257,6 +254,7 @@ def plan(source, start, end, *, mode='smart', ffmpeg_path=None, ffprobe_path=Non
         raise Unsupported(reason)
     return {
         'mode': 'smart', 'codec': codec, 'video': video, 'audio': audio,
+        'rotation': rotation,
         'first_frame': frames[0], 'k1': k1, 'k2': k2,
         'head_frames': sum(1 for pts in frames if pts < k1),
         'body_frames': len(body),
@@ -325,8 +323,9 @@ def body_command(source, p, work, *, ffmpeg_path=None):
 def edge_command(source, p, work, name, first, frames, delay, *, ffmpeg_path=None):
     """Re-encode `frames` frames starting at the frame shown at `first`."""
     first_tick = ceil(first / Fraction(p['video']['time_base']))
+    autorotate = ['-noautorotate'] if p.get('rotation') else []
     return [tool_path(ffmpeg_path, 'ffmpeg'), '-nostdin', '-y', '-copyts', '-noaccurate_seek', '-seek_timestamp', '1',
-            '-ss', seconds(p[f'{name}_seek']),
+            '-ss', seconds(p[f'{name}_seek']), *autorotate,
             '-i', str(source), '-map', f"0:{p['video']['index']}",
             '-vf', f'select=gte(pts\\,{first_tick})', '-frames:v', str(frames), *encoder_args(p),
             *ts_output(work / f'{name}.ts', delay)]
@@ -356,8 +355,9 @@ def edge_delays(p, timing):
 
 
 def mux_command(source, p, work, parts, tag=None, *, ffmpeg_path=None):
+    rotation = ['-display_rotation:v:0', str(p['rotation'])] if p.get('rotation') else []
     command = [tool_path(ffmpeg_path, 'ffmpeg'), '-nostdin', '-y', '-copyts', '-itsoffset', str(-TS_OFFSET),
-               '-i', 'concat:' + '|'.join(str(work / f'{part}.ts') for part in parts)]
+               *rotation, '-i', 'concat:' + '|'.join(str(work / f'{part}.ts') for part in parts)]
     maps = ['-map', '0:v']
     if p['audio']:
         command += ['-noaccurate_seek', '-seek_timestamp', '1', '-ss', seconds(p['head_seek']),
@@ -616,6 +616,10 @@ def main(argv=None):
                         help=f'x264 preset for re-encode mode (default: {REENCODE_PRESET})')
     parser.add_argument('--bitrate', default=None,
                         help='target video bitrate for re-encode mode, e.g. 2M (mutually exclusive with --crf)')
+    parser.add_argument('--ffmpeg', default=None,
+                        help='path to the ffmpeg executable (default: resolve via PATH)')
+    parser.add_argument('--ffprobe', default=None,
+                        help='path to the ffprobe executable (default: resolve via PATH)')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     args = parser.parse_args(argv)
     if args.crf is not None and args.bitrate is not None:
@@ -643,6 +647,7 @@ def main(argv=None):
                 args.source, args.start, args.end, work,
                 run, event, strict=args.strict,
                 mode=args.mode, crf=args.crf, preset=args.preset, bitrate=args.bitrate,
+                ffmpeg_path=args.ffmpeg, ffprobe_path=args.ffprobe,
             )
             with tempfile.TemporaryDirectory(
                 prefix='.edgecut-', dir=output.parent,

@@ -381,6 +381,14 @@ class EdgecutTests(unittest.TestCase):
         self.assertTrue(batch_commands)
         self.assertTrue(all(cmd == str(ffmpeg_bin) for cmd in batch_commands))
 
+        cli_output = self.directory / 'explicit-cli.mp4'
+        log = io.StringIO()
+        with redirect_stderr(log):
+            self.assertEqual(edgecut.main(['-v', '--ffmpeg', str(ffmpeg_bin), '--ffprobe', str(ffprobe_bin),
+                                           str(source), '0.37', '5.62', str(cli_output)]), 0)
+        self.assertIn(f'+ {ffmpeg_bin} ', log.getvalue())
+        self.assert_exact_clip(cli_output, source, 0.37, 5.62, copied=100)
+
     def test_attached_pic_before_video_stream(self):
         clean_source = self.directory / 'clean-source.mp4'
         make_video(clean_source)
@@ -466,7 +474,7 @@ class EdgecutTests(unittest.TestCase):
         self.assertEqual(dict(smart_events)['plan']['mode'], 'smart')
         self.assert_exact_clip(smart_out, short_src, 0.37, 5.62, copied=100)
 
-    def test_auto_mode_rejects_invalid_ranges_and_bakes_rotation(self):
+    def test_rotated_source_preserves_metadata_in_smart_mode_and_bakes_in_reencode(self):
         plain = self.directory / 'plain.mp4'
         make_video(plain)
         for mode in ('auto', 'reencode'):
@@ -477,14 +485,28 @@ class EdgecutTests(unittest.TestCase):
                         edgecut.cut(plain, start, end, self.directory, run=runner, mode=mode)
                     runner.assert_not_called()
 
-        rotated = self.directory / 'rotated.mp4'
-        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-display_rotation:v:0', '90',
-                        '-i', str(plain), '-c', 'copy', str(rotated)], check=True, capture_output=True, timeout=30)
-        with self.assertRaisesRegex(edgecut.Unsupported, 'rotated video'):
-            self.cut(rotated, 0.37, 2.62)
-        output, events = self.cut(rotated, 0.37, 2.62, mode='auto', strict=True)
-        self.assertEqual(dict(events)['plan']['reason'], 'rotated video')
-        self.assert_reencoded_clip(output, rotated, 0.37, 2.62, expected_size=(90, 160))
+        for deg, expected_rotation in [(90, 90), (-90, -90), (180, -180)]:
+            with self.subTest(rotation=deg):
+                rotated = self.directory / f'rotated-{deg}.mp4'
+                subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-display_rotation:v:0', str(deg),
+                                '-i', str(plain), '-c', 'copy', str(rotated)], check=True, capture_output=True, timeout=30)
+                smart_out, smart_events = self.cut(rotated, 0.37, 5.62, strict=True)
+                self.assertEqual(dict(smart_events)['plan']['mode'], 'smart')
+                self.assert_exact_clip(smart_out, rotated, 0.37, 5.62, copied=100)
+                info = json.loads(subprocess.check_output([
+                    'ffprobe', '-v', 'error', '-select_streams', 'v:0',
+                    '-show_entries', 'stream=width,height:stream_side_data=rotation', '-of', 'json', str(smart_out)],
+                    timeout=30))['streams'][0]
+                self.assertEqual((info['width'], info['height']), (160, 90))
+                self.assertEqual(
+                    next(side['rotation'] for side in info.get('side_data_list', []) if 'rotation' in side),
+                    expected_rotation,
+                )
+
+        # Forced re-encode bakes rotation via FFmpeg autorotation
+        rotated_90 = self.directory / 'rotated-90.mp4'
+        reencode_out, _ = self.cut(rotated_90, 0.37, 2.62, mode='reencode', strict=True)
+        self.assert_reencoded_clip(reencode_out, rotated_90, 0.37, 2.62, expected_size=(90, 160))
 
     def test_forced_reencode_normalizes_10bit_and_supports_rate_controls(self):
         source = self.directory / 'tenbit.mp4'

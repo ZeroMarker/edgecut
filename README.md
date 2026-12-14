@@ -30,7 +30,7 @@ See the [changelog](https://github.com/ZeroMarker/edgecut/blob/main/CHANGELOG.md
 ## Usage
 
 ```
-edgecut [-v] [--strict] [--mode {smart,auto,reencode}] [--crf CRF | --bitrate BITRATE] [--preset PRESET] SOURCE START END OUTPUT
+edgecut [-v] [--strict] [--mode {smart,auto,reencode}] [--crf CRF | --bitrate BITRATE] [--preset PRESET] [--ffmpeg PATH] [--ffprobe PATH] SOURCE START END OUTPUT
 ```
 
 - `START` and `END` are seconds, `MM:SS` or `HH:MM:SS` (fractions allowed). The clip holds every frame shown in [START, END) on the source timeline.
@@ -41,6 +41,7 @@ edgecut [-v] [--strict] [--mode {smart,auto,reencode}] [--crf CRF | --bitrate BI
 - `--strict` rejects any decoder diagnostics and requires a decode timestamp (DTS) on every video packet. DTS must strictly increase in packet order. Default verification rejects backwards DTS, allows equal DTS, and tolerates known-benign warnings.
 - `--mode` selects the cutting strategy: `smart` (default, copies between safe keyframes and exits `2` on unsuitable sources or short clips), `auto` (falls back to a full H.264 `yuv420p` re-encode when smart cutting is unsuitable), or `reencode` (always performs a full H.264 `yuv420p` re-encode). Invalid sources and ranges still exit `2` in all modes.
 - `--crf` (default `23`), `--preset` (default `veryfast`), and `--bitrate` (mutually exclusive with `--crf`) configure libx264 when re-encoding the full range.
+- `--ffmpeg` and `--ffprobe` override the executable paths instead of resolving them via `PATH`.
 - Exit status: `0` success, `2` source or range not supported (nothing was written), `1` a step or the output check failed.
 
 ### Python API
@@ -134,7 +135,7 @@ On real 1080p–1440p sources (MP4 and MKV, clips of 28–140 s), compared with 
 
 ## Limitations
 
-- Smart mode (`mode='smart'`, default) supports H.264 with IDR keyframes and HEVC with IDR or open-GOP CRA keyframes. H.264 open-GOP sources, other codecs, rotated video, and clips shorter than about two keyframe intervals raise `Unsupported`; pass `mode='auto'` (or `--mode auto`) to fall back to a frame-accurate full H.264 `yuv420p` re-encode (which also bakes rotation via FFmpeg autorotation), or `mode='reencode'` to always re-encode.
+- Smart mode (`mode='smart'`, default) supports H.264 with IDR keyframes and HEVC with IDR or open-GOP CRA keyframes (preserving rotation display-matrix metadata). H.264 open-GOP sources, other codecs, and clips shorter than about two keyframe intervals raise `Unsupported`; pass `mode='auto'` (or `--mode auto`) to fall back to a frame-accurate full H.264 `yuv420p` re-encode, or `mode='reencode'` to always re-encode (which bakes rotation via FFmpeg autorotation).
 - Only the first video stream and the first audio stream are kept; subtitles, chapters and metadata are dropped.
 - HEVC output starts with the `hvc1` tag. If the concatenated parts cannot decode because their parameter sets differ, it is remuxed once as `hev1`; Safari/iOS may reject `hev1`.
 
