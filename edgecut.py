@@ -45,6 +45,9 @@ CRA_TYPES = {'h264': set(), 'hevc': {21}}
 H264_PROFILES = {'Baseline': 'baseline', 'Constrained Baseline': 'baseline', 'Main': 'main', 'High': 'high',
                  'High 10': 'high10', 'High 4:2:2': 'high422', 'High 4:4:4 Predictive': 'high444'}
 COPY_AUDIO = {'aac', 'mp3'}
+MODES = ('smart', 'auto', 'reencode')
+REENCODE_PRESET = 'veryfast'
+REENCODE_CRF = 23
 # Warnings that some demuxers/decoders print even for a valid stream. Container
 # packet order is checked separately in verify().
 BENIGN_DECODE_WARNING = re.compile(
@@ -112,8 +115,16 @@ def first_nal_type(source, codec, at, timeout=120, *, stream='v:0', ffmpeg_path=
     return None
 
 
-def plan(source, start, end, *, ffmpeg_path=None, ffprobe_path=None):
-    """Probe the source and decide the three parts, or raise Unsupported."""
+def validate_options(mode='smart', crf=None, bitrate=None):
+    if mode not in MODES:
+        raise ValueError(f'unsupported mode {mode!r}; expected one of {", ".join(MODES)}')
+    if crf is not None and bitrate is not None:
+        raise ValueError('cannot specify both crf and bitrate')
+
+
+def plan(source, start, end, *, mode='smart', ffmpeg_path=None, ffprobe_path=None):
+    """Probe the source and decide the cut plan, or raise Unsupported."""
+    validate_options(mode=mode)
     info = ffprobe(['-show_entries', 'stream=index,codec_type,codec_name,profile,pix_fmt,time_base,start_time,duration,color_range,'
                     'color_space,color_transfer,color_primaries:stream_disposition=attached_pic:'
                     'stream_side_data=rotation:format=start_time,duration', str(source)],
@@ -124,11 +135,6 @@ def plan(source, start, end, *, ffmpeg_path=None, ffprobe_path=None):
     audio = next((s for s in streams if s.get('codec_type') == 'audio'), None)
     if video is None:
         raise Unsupported('no video stream')
-    codec = video.get('codec_name')
-    if codec not in CODECS:
-        raise Unsupported(f'unsupported video codec {codec}')
-    if any(side.get('rotation') for side in video.get('side_data_list', [])):
-        raise Unsupported('rotated video')
     duration = info.get('format', {}).get('duration', 'nan')
     try:
         s, e = exact_time(start), exact_time(end)
@@ -138,27 +144,67 @@ def plan(source, start, end, *, ffmpeg_path=None, ffprobe_path=None):
         raise Unsupported(f'range is outside the source duration {duration}') from None
     if not max(0, origin) <= s < e <= limit:
         raise Unsupported(f'range is outside the source duration {duration}')
+    codec = video.get('codec_name')
+    fallback_reason = None
+    if codec not in CODECS:
+        fallback_reason = f'unsupported video codec {codec}'
+    elif any(side.get('rotation') for side in video.get('side_data_list', [])):
+        fallback_reason = 'rotated video'
+    if mode == 'smart' and fallback_reason:
+        raise Unsupported(fallback_reason)
     base = Fraction(video['time_base'])
     # Read past the end: with B-frames, frames shown before `end` can follow a
     # later-shown frame in decode order.
     seek, preroll = s, Fraction(1)
     while True:
         listed = ffprobe(['-select_streams', str(video['index']), '-read_intervals', f'{seconds(seek)}%{seconds(e + 3)}',
-                          '-show_entries', 'packet=pts,flags', str(source)],
+                          '-show_entries', 'packet=pts,dts,flags', str(source)],
                          timeout=600, ffprobe_path=ffprobe_path).get('packets', [])
-        # Packets in decode order. Only PTS is used: Matroska stores no DTS.
-        if any(p.get('pts') is None for p in listed):
-            raise Unsupported('packets without timestamps')
-        packets = [(Fraction(p['pts']) * base, 'K' in p.get('flags', '')) for p in listed]
+        # Packets in decode order. Smart mode requires PTS (Matroska stores no
+        # DTS); re-encode modes can fall back to DTS for seek backup (e.g. AVI).
+        missing_pts = any(p.get('pts') is None for p in listed)
+        if missing_pts:
+            if mode == 'smart' or any(p.get('dts') is None for p in listed):
+                raise Unsupported('packets without timestamps')
+            packets = [(Fraction(p['pts'] if p.get('pts') is not None else p['dts']) * base,
+                        'K' in p.get('flags', '')) for p in listed]
+        else:
+            packets = [(Fraction(p['pts']) * base, 'K' in p.get('flags', '')) for p in listed]
         # Unindexed demuxers such as MPEG-TS can seek into a GOP and omit
         # reordered frames. Back up until the range includes an earlier keyframe.
         if not packets or seek <= origin or any(key and pts <= s for pts, key in packets):
             break
         seek = max(origin, s - preroll)
         preroll *= 2
-    frames = sorted(pts for pts, _ in packets if s <= pts < e)
+    if missing_pts:
+        fallback_reason = fallback_reason or 'packets without timestamps'
+        frame_rows = ffprobe(['-select_streams', str(video['index']),
+                              '-read_intervals', f'{seconds(seek)}%{seconds(e + 3)}',
+                              '-show_entries', 'frame=best_effort_timestamp', str(source)],
+                             timeout=600, ffprobe_path=ffprobe_path).get('frames', [])
+        frames = sorted(Fraction(f['best_effort_timestamp']) * base for f in frame_rows
+                        if f.get('best_effort_timestamp') is not None
+                        and s <= Fraction(f['best_effort_timestamp']) * base < e)
+    else:
+        frames = sorted(pts for pts, _ in packets if s <= pts < e)
     if not frames:
         raise Unsupported('no frames in range')
+
+    def reencode_plan(reason=None):
+        return {
+            'mode': 'reencode', 'codec': 'h264', 'source_codec': codec,
+            'video': video, 'audio': audio,
+            'first_frame': frames[0], 'frames': len(frames),
+            'head_frames': 0, 'body_frames': 0, 'tail_frames': 0,
+            'start': s, 'end': e, 'head_seek': seek,
+            'fallback_reason': reason,
+        }
+
+    if mode == 'reencode':
+        return reencode_plan()
+    if fallback_reason is not None:
+        return reencode_plan(fallback_reason)
+
     keys = [i for i, (pts, key) in enumerate(packets) if key and s <= pts <= e]
     nals = {}
     safe_nals = IDR_TYPES[codec] | CRA_TYPES[codec]
@@ -185,7 +231,10 @@ def plan(source, start, end, *, ffmpeg_path=None, ffprobe_path=None):
     first = next((i for i in keys if is_safe(i)), None)
     last = next((i for i in reversed(keys) if first is not None and i > first and is_safe(i)), None)
     if first is None or last is None or packets[first][0] >= e:
-        raise Unsupported('fewer than two IDR/CRA keyframes in the clip')
+        reason = 'fewer than two IDR/CRA keyframes in the clip'
+        if mode == 'auto':
+            return reencode_plan(reason)
+        raise Unsupported(reason)
     k1, k2_key = packets[first][0], packets[last][0]
     first_is_cra = key_nal(first) in CRA_TYPES[codec]
     last_is_cra = key_nal(last) in CRA_TYPES[codec]
@@ -202,9 +251,12 @@ def plan(source, start, end, *, ffmpeg_path=None, ffprobe_path=None):
     if (not body or not k1 < k2
             or any(not k1 <= pts < k2 for pts in body)
             or sum(k1 <= pts < k2 for pts, _ in packets) != len(body)):
-        raise Unsupported('open GOP around the keyframes')
+        reason = 'open GOP around the keyframes'
+        if mode == 'auto':
+            return reencode_plan(reason)
+        raise Unsupported(reason)
     return {
-        'codec': codec, 'video': video, 'audio': audio,
+        'mode': 'smart', 'codec': codec, 'video': video, 'audio': audio,
         'first_frame': frames[0], 'k1': k1, 'k2': k2,
         'head_frames': sum(1 for pts in frames if pts < k1),
         'body_frames': len(body),
@@ -221,6 +273,22 @@ def encoder_args(p):
     args = ['-c:v', encoder, *extra, '-pix_fmt', video['pix_fmt']]
     if codec == 'h264' and video.get('profile') in H264_PROFILES:
         args += ['-profile:v', H264_PROFILES[video['profile']]]
+    for option, key in (('-color_range', 'color_range'), ('-colorspace', 'color_space'),
+                        ('-color_trc', 'color_transfer'), ('-color_primaries', 'color_primaries')):
+        if video.get(key) not in (None, 'unknown', 'reserved'):
+            args += [option, video[key]]
+    return args
+
+
+def reencode_encoder_args(p, *, crf=None, preset=None, bitrate=None):
+    validate_options(crf=crf, bitrate=bitrate)
+    video = p['video']
+    args = ['-c:v', 'libx264', '-preset', str(REENCODE_PRESET if preset is None else preset)]
+    if bitrate is not None:
+        args += ['-b:v', str(bitrate)]
+    else:
+        args += ['-crf', str(REENCODE_CRF if crf is None else crf)]
+    args += ['-pix_fmt', 'yuv420p']
     for option, key in (('-color_range', 'color_range'), ('-colorspace', 'color_space'),
                         ('-color_trc', 'color_transfer'), ('-color_primaries', 'color_primaries')):
         if video.get(key) not in (None, 'unknown', 'reserved'):
@@ -305,6 +373,28 @@ def mux_command(source, p, work, parts, tag=None, *, ffmpeg_path=None):
             '-movflags', '+faststart', str(work / 'clip.mp4')]
 
 
+def reencode_command(source, p, work, *, crf=None, preset=None, bitrate=None, ffmpeg_path=None):
+    """Full re-encode of [start, end) directly to work/clip.mp4 as H.264 yuv420p."""
+    first_tick = ceil(p['first_frame'] / Fraction(p['video']['time_base']))
+    command = [
+        tool_path(ffmpeg_path, 'ffmpeg'), '-nostdin', '-y', '-copyts', '-noaccurate_seek', '-seek_timestamp', '1',
+        '-ss', seconds(p['head_seek']), '-to', seconds(p['end'] + 3), '-i', str(source),
+        '-map', f"0:{p['video']['index']}",
+        '-vf', f'select=gte(pts\\,{first_tick})', '-frames:v', str(p['frames']),
+        *reencode_encoder_args(p, crf=crf, preset=preset, bitrate=bitrate),
+        '-fps_mode', 'passthrough', '-enc_time_base:v', '-1', '-tag:v', CODECS['h264'][2],
+    ]
+    if p['audio']:
+        command += ['-map', f"0:{p['audio']['index']}"]
+        if p['audio']['codec_name'] in COPY_AUDIO:
+            command += ['-c:a', 'copy', '-copypriorss:a', '1', '-bsf:a',
+                        between(p['start'], p['end'], p['audio']['time_base'])]
+        else:
+            command += ['-af', f"atrim=start={float(p['start'])!r}:end={float(p['end'])!r}", '-c:a', 'aac', '-b:a', '192k']
+    return [*command, '-output_ts_offset', seconds(-p['first_frame']),
+            '-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart', str(work / 'clip.mp4')]
+
+
 def verify(p, output, run, strict=False, *, ffmpeg_path=None, ffprobe_path=None):
     """Check frame count, duration, packet order, and decode around each join.
 
@@ -317,7 +407,7 @@ def verify(p, output, run, strict=False, *, ffmpeg_path=None, ffprobe_path=None)
                     '-show_entries', 'stream=codec_type,nb_read_packets:format=duration:packet=dts',
                     str(output)], error=CutFailed, ffprobe_path=ffprobe_path)
     count = next((int(s['nb_read_packets']) for s in info.get('streams', []) if s.get('codec_type') == 'video'), 0)
-    expected = p['head_frames'] + p['body_frames'] + p['tail_frames']
+    expected = p['frames'] if p.get('mode') == 'reencode' else p['head_frames'] + p['body_frames'] + p['tail_frames']
     if count != expected:
         raise CutFailed(f'output has {count} video frames instead of {expected}')
     raw_duration = info.get('format', {}).get('duration', 'nan')
@@ -338,7 +428,8 @@ def verify(p, output, run, strict=False, *, ffmpeg_path=None, ffprobe_path=None)
     if any(out_of_order):
         raise CutFailed('output packet timestamps are not strictly increasing' if strict
                         else 'output packet timestamps go backwards')
-    joins = [0] + [float(k - p['first_frame']) for k, n in ((p['k1'], p['head_frames']), (p['k2'], p['tail_frames'])) if n]
+    joins = ([0] if p.get('mode') == 'reencode' else
+             [0] + [float(k - p['first_frame']) for k, n in ((p['k1'], p['head_frames']), (p['k2'], p['tail_frames'])) if n])
     command = [tool_path(ffmpeg_path, 'ffmpeg'), '-nostdin', '-v', 'error']
     for join in joins:
         command += ['-ss', seconds(max(0, join - 1)), '-t', '2', '-i', str(output)]
@@ -371,7 +462,7 @@ def check_work_paths(source, work):
 
 
 def cut(source, start, end, work, run=run_quietly, event=lambda status, **details: None, strict=False, *,
-        ffmpeg_path=None, ffprobe_path=None):
+        mode='smart', crf=None, preset=None, bitrate=None, ffmpeg_path=None, ffprobe_path=None):
     """Write the clip [start, end) seconds of `source` to work/clip.mp4 and return its path.
 
     `run(argv, engine)` runs and logs one command and returns (returncode,
@@ -380,18 +471,39 @@ def cut(source, start, end, work, run=run_quietly, event=lambda status, **detail
     parallel when `run` is known to be safe for concurrent use (the default
     runner, or a runner marked `parallel_safe = True`). `strict` makes
     verification reject any decoder stderr and missing or non-increasing DTS.
-    Set `ffmpeg_path` and `ffprobe_path` to use explicit executable paths
-    instead of resolving `ffmpeg` and `ffprobe` via PATH (`None` uses PATH).
+    `mode` selects the cutting strategy: `'smart'` (default) copies between
+    safe keyframes and rejects unsuitable sources/ranges with `Unsupported`;
+    `'auto'` falls back to a full H.264 `yuv420p` re-encode when smart cutting
+    is unsuitable (while still rejecting invalid sources/ranges); `'reencode'`
+    always performs a full H.264 `yuv420p` re-encode. `crf`, `preset`, and
+    `bitrate` configure the libx264 encoder in re-encode mode (`crf` and
+    `bitrate` are mutually exclusive). Set `ffmpeg_path` and `ffprobe_path` to
+    use explicit executable paths instead of resolving `ffmpeg` and `ffprobe`
+    via PATH (`None` uses PATH).
     """
+    validate_options(mode=mode, crf=crf, bitrate=bitrate)
     source, work = Path(source), Path(work)
     check_work_paths(source, work)
-    p = plan(source, start, end, ffmpeg_path=ffmpeg_path, ffprobe_path=ffprobe_path)
-    event('plan', engine=ENGINE, codec=p['codec'], k1=float(p['k1']), k2=float(p['k2']),
-          head_frames=p['head_frames'], body_frames=p['body_frames'], tail_frames=p['tail_frames'])
+    p = plan(source, start, end, mode=mode, ffmpeg_path=ffmpeg_path, ffprobe_path=ffprobe_path)
+
     def step(name, command):
         returncode, text = run(command, ENGINE)
         if returncode:
             raise CutFailed(f'{name} step exited with {returncode}: ' + text.strip()[-300:])
+
+    if p.get('mode') == 'reencode':
+        details = {'engine': ENGINE, 'mode': 'reencode', 'codec': p['codec'], 'frames': p['frames']}
+        if p.get('fallback_reason'):
+            details['reason'] = p['fallback_reason']
+        event('plan', **details)
+        step('reencode', reencode_command(source, p, work, crf=crf, preset=preset, bitrate=bitrate,
+                                          ffmpeg_path=ffmpeg_path))
+        output = work / 'clip.mp4'
+        verify(p, output, run, strict=strict, ffmpeg_path=ffmpeg_path, ffprobe_path=ffprobe_path)
+        return output
+
+    event('plan', engine=ENGINE, mode='smart', codec=p['codec'], k1=float(p['k1']), k2=float(p['k2']),
+          head_frames=p['head_frames'], body_frames=p['body_frames'], tail_frames=p['tail_frames'])
 
     step('body', body_command(source, p, work, ffmpeg_path=ffmpeg_path))
     head_delay, tail_delay = edge_delays(p, body_timing(work, ffprobe_path=ffprobe_path))
@@ -433,15 +545,17 @@ def cut(source, start, end, work, run=run_quietly, event=lambda status, **detail
 
 
 def cut_many(source, ranges, work, run=run_quietly, event=lambda status, **details: None, jobs=4, strict=False, *,
-             ffmpeg_path=None, ffprobe_path=None):
+             mode='smart', crf=None, preset=None, bitrate=None, ffmpeg_path=None, ffprobe_path=None):
     """Cut several ranges at once, returning their paths in input order.
 
     Each clip gets its own directory under `work` (``cut-000/clip.mp4``, ...).
     Ranges are cut concurrently when `run` is safe for concurrent use; head and
     tail are kept sequential inside each cut to avoid oversubscribing the CPU.
-    `ffmpeg_path` and `ffprobe_path` apply to every cut (`None` uses PATH).
-    If one range fails, the others may already have been written.
+    `mode`, `crf`, `preset`, `bitrate`, `ffmpeg_path`, and `ffprobe_path` apply
+    to every cut (`None` uses defaults / PATH). If one range fails, the others
+    may already have been written.
     """
+    validate_options(mode=mode, crf=crf, bitrate=bitrate)
     source, work = Path(source), Path(work)
     ranges = [(start, end) for start, end in ranges]
     if not ranges:
@@ -461,6 +575,7 @@ def cut_many(source, ranges, work, run=run_quietly, event=lambda status, **detai
         def cut_event(status, **details):
             event(status, cut=index, **details)
         return cut(source, start, end, folder, run=edge_run, event=cut_event, strict=strict,
+                   mode=mode, crf=crf, preset=preset, bitrate=bitrate,
                    ffmpeg_path=ffmpeg_path, ffprobe_path=ffprobe_path)
 
     if jobs == 1 or not getattr(run, 'parallel_safe', run is run_quietly):
@@ -492,8 +607,19 @@ def main(argv=None):
     parser.add_argument('-v', '--verbose', action='store_true', help='print the plan and every FFmpeg command')
     parser.add_argument('--strict', action='store_true',
                         help='fail on any decoder stderr and require strictly increasing video packet DTS')
+    parser.add_argument('--mode', choices=MODES, default='smart',
+                        help='cutting mode: smart (default), auto (fallback to full H.264 re-encode), '
+                             'or reencode (always full H.264 yuv420p re-encode)')
+    parser.add_argument('--crf', default=None,
+                        help=f'CRF quality for re-encode mode (default: {REENCODE_CRF}; mutually exclusive with --bitrate)')
+    parser.add_argument('--preset', default=None,
+                        help=f'x264 preset for re-encode mode (default: {REENCODE_PRESET})')
+    parser.add_argument('--bitrate', default=None,
+                        help='target video bitrate for re-encode mode, e.g. 2M (mutually exclusive with --crf)')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     args = parser.parse_args(argv)
+    if args.crf is not None and args.bitrate is not None:
+        parser.error('cannot use --crf and --bitrate together')
 
     def run(command, engine=ENGINE):
         if args.verbose:
@@ -516,6 +642,7 @@ def main(argv=None):
             clip = cut(
                 args.source, args.start, args.end, work,
                 run, event, strict=args.strict,
+                mode=args.mode, crf=args.crf, preset=args.preset, bitrate=args.bitrate,
             )
             with tempfile.TemporaryDirectory(
                 prefix='.edgecut-', dir=output.parent,
@@ -524,7 +651,8 @@ def main(argv=None):
                 shutil.copyfile(clip, candidate)
                 candidate.replace(output)
     except Unsupported as exc:
-        print(f'edgecut: not supported: {exc} (use a full re-encode instead)', file=sys.stderr)
+        hint = ' (use --mode auto or --mode reencode)' if args.mode == 'smart' else ''
+        print(f'edgecut: not supported: {exc}{hint}', file=sys.stderr)
         return 2
     except (CutFailed, OSError) as exc:
         print(f'edgecut: failed: {exc}', file=sys.stderr)

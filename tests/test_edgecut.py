@@ -55,12 +55,45 @@ class EdgecutTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
 
-    def cut(self, source, start, end):
+    def cut(self, source, start, end, **kwargs):
         events = []
         work = self.directory / f'work-{len(list(self.directory.glob("work-*")))}'
         work.mkdir()
-        output = edgecut.cut(source, start, end, work, event=lambda status, **d: events.append((status, d)))
+        output = edgecut.cut(source, start, end, work, event=lambda status, **d: events.append((status, d)), **kwargs)
         return output, events
+
+    def assert_reencoded_clip(self, output, source, start, end, *, audio=True, expected_size=None, min_psnr=28):
+        """Frame-accurate H.264 yuv420p output matching a -copyts reference decode."""
+        start, end = Fraction(str(start)), Fraction(str(end))
+        expected, actual = frame_hashes(source, start, end), frame_hashes(output)
+        self.assertEqual(len(actual), len(expected))
+        output_packets = probe_packets(output, 'v:0')
+        self.assertEqual(len(output_packets), len(expected))
+        dts = [Fraction(p['dts_time']) for p in output_packets]
+        self.assertTrue(all(a < b for a, b in zip(dts, dts[1:])), 'DTS must strictly increase')
+        info = json.loads(subprocess.check_output([
+            'ffprobe', '-v', 'error', '-show_entries',
+            'stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,start_time:stream_side_data=rotation',
+            '-of', 'json', str(output)], timeout=30))
+        streams = info['streams']
+        self.assertEqual({s['codec_type'] for s in streams}, {'video', 'audio'} if audio else {'video'})
+        video = next(s for s in streams if s['codec_type'] == 'video')
+        self.assertEqual(video['codec_name'], 'h264')
+        self.assertEqual(video['codec_tag_string'], 'avc1')
+        self.assertEqual(video['pix_fmt'], 'yuv420p')
+        self.assertFalse(any(side.get('rotation') for side in video.get('side_data_list', [])))
+        if expected_size is not None:
+            self.assertEqual((video['width'], video['height']), expected_size)
+        self.assertTrue(all(abs(float(s['start_time'])) < 0.03 for s in streams))
+        original, written = gray_frames(source, start, end), gray_frames(output)
+        self.assertEqual(len(original), len(written))
+        frame_size = video['width'] * video['height']
+        self.assertEqual(len(written) // frame_size, len(expected))
+        for index in range(len(expected)):
+            low, high = index * frame_size, (index + 1) * frame_size
+            mse = sum((a - b) ** 2 for a, b in zip(original[low:high], written[low:high])) / frame_size
+            psnr = 10 * math.log10(255 ** 2 / mse) if mse else math.inf
+            self.assertGreater(psnr, min_psnr, f'Frame {index} diverged from source (PSNR {psnr:.2f} dB)')
 
     def assert_exact_clip(self, output, source, start, end, copied, audio=True):
         """Same frames as the source range; the copied ones bit-identical."""
@@ -404,6 +437,92 @@ class EdgecutTests(unittest.TestCase):
 
         output, _ = self.cut(source, 0.37, 5.62)
         self.assert_exact_clip(output, clean_source, 0.37, 5.62, copied=100)
+
+    def test_auto_mode_reencodes_unsupported_codecs_and_short_clips(self):
+        # MPEG-4 / Xvid AVI with B-frames + MP3 audio
+        avi = self.directory / 'xvid.avi'
+        make_video(avi, '-c:v', 'mpeg4', '-bf', '2', '-g', '25', audio_codec='libmp3lame')
+        with self.assertRaisesRegex(edgecut.Unsupported, 'unsupported video codec mpeg4'):
+            self.cut(avi, 2.37, 5.62)
+        output, events = self.cut(avi, 2.37, 5.62, mode='auto', strict=True)
+        plan = dict(events)['plan']
+        self.assertEqual(plan['mode'], 'reencode')
+        self.assertIn('unsupported video codec mpeg4', plan['reason'])
+        self.assert_reencoded_clip(output, avi, 2.37, 5.62)
+
+        # Short clip within a single GOP (no safe keyframes inside [1.2, 1.8))
+        short_src = self.directory / 'short-gop.mp4'
+        make_video(short_src)
+        with self.assertRaisesRegex(edgecut.Unsupported, 'fewer than two IDR'):
+            self.cut(short_src, 1.2, 1.8)
+        output, events = self.cut(short_src, 1.2, 1.8, mode='auto', strict=True)
+        plan = dict(events)['plan']
+        self.assertEqual(plan['mode'], 'reencode')
+        self.assertIn('fewer than two IDR', plan['reason'])
+        self.assert_reencoded_clip(output, short_src, 1.2, 1.8)
+
+        # Smart-eligible range on the same source still uses the smart path under mode='auto'
+        smart_out, smart_events = self.cut(short_src, 0.37, 5.62, mode='auto')
+        self.assertEqual(dict(smart_events)['plan']['mode'], 'smart')
+        self.assert_exact_clip(smart_out, short_src, 0.37, 5.62, copied=100)
+
+    def test_auto_mode_rejects_invalid_ranges_and_bakes_rotation(self):
+        plain = self.directory / 'plain.mp4'
+        make_video(plain)
+        for mode in ('auto', 'reencode'):
+            for start, end, reason in [(1, 9, 'range is outside'), (Fraction('0.001'), Fraction('0.01'), 'no frames')]:
+                with self.subTest(mode=mode, start=start, end=end):
+                    runner = Mock()
+                    with self.assertRaisesRegex(edgecut.Unsupported, reason):
+                        edgecut.cut(plain, start, end, self.directory, run=runner, mode=mode)
+                    runner.assert_not_called()
+
+        rotated = self.directory / 'rotated.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-display_rotation:v:0', '90',
+                        '-i', str(plain), '-c', 'copy', str(rotated)], check=True, capture_output=True, timeout=30)
+        with self.assertRaisesRegex(edgecut.Unsupported, 'rotated video'):
+            self.cut(rotated, 0.37, 2.62)
+        output, events = self.cut(rotated, 0.37, 2.62, mode='auto', strict=True)
+        self.assertEqual(dict(events)['plan']['reason'], 'rotated video')
+        self.assert_reencoded_clip(output, rotated, 0.37, 2.62, expected_size=(90, 160))
+
+    def test_forced_reencode_normalizes_10bit_and_supports_rate_controls(self):
+        source = self.directory / 'tenbit.mp4'
+        make_video(source, *H264, '-pix_fmt', 'yuv420p10le')
+        output, events = self.cut(source, 0.37, 2.62, mode='reencode', crf=20, preset='ultrafast', strict=True)
+        self.assertEqual(dict(events)['plan']['mode'], 'reencode')
+        self.assertNotIn('reason', dict(events)['plan'])
+        self.assert_reencoded_clip(output, source, 0.37, 2.62)
+
+        br_output, _ = self.cut(source, 0.37, 2.62, mode='reencode', bitrate='500k', preset='ultrafast', strict=True)
+        self.assert_reencoded_clip(br_output, source, 0.37, 2.62, min_psnr=25)
+
+    def test_cut_many_and_cli_with_auto_and_reencode_modes(self):
+        source = self.directory / 'mixed.mp4'
+        make_video(source)
+        work = self.directory / 'batch-auto'
+        events = []
+        outputs = edgecut.cut_many(source, [(0.37, 5.62), (1.2, 1.8)], work,
+                                   event=lambda status, **d: events.append((status, d)), jobs=2, mode='auto')
+        self.assertEqual(len(outputs), 2)
+        self.assert_exact_clip(outputs[0], source, 0.37, 5.62, copied=100)
+        self.assert_reencoded_clip(outputs[1], source, 1.2, 1.8)
+        plan_modes = {d['cut']: d['mode'] for status, d in events if status == 'plan'}
+        self.assertEqual(plan_modes, {0: 'smart', 1: 'reencode'})
+
+        cli_auto = self.directory / 'cli-auto.mp4'
+        self.assertEqual(edgecut.main(['--mode', 'auto', str(source), '1.2', '1.8', str(cli_auto)]), 0)
+        self.assert_reencoded_clip(cli_auto, source, 1.2, 1.8)
+
+        cli_reencode = self.directory / 'cli-reencode.mp4'
+        self.assertEqual(edgecut.main(['--mode', 'reencode', '--bitrate', '500k', '--preset', 'ultrafast',
+                                       str(source), '0.37', '2.62', str(cli_reencode)]), 0)
+        self.assert_reencoded_clip(cli_reencode, source, 0.37, 2.62, min_psnr=25)
+
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(edgecut.main(['--mode', 'auto', str(source), '1', '9',
+                                           str(self.directory / 'invalid.mp4')]), 2)
+        self.assertFalse((self.directory / 'invalid.mp4').exists())
 
 
 if __name__ == '__main__':

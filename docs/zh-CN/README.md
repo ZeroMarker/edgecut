@@ -30,7 +30,7 @@ pipx install edgecut
 ## 使用方法
 
 ```
-edgecut [-v] [--strict] SOURCE START END OUTPUT
+edgecut [-v] [--strict] [--mode {smart,auto,reencode}] [--crf CRF | --bitrate BITRATE] [--preset PRESET] SOURCE START END OUTPUT
 ```
 
 - `START` 和 `END` 支持秒数、`MM:SS` 或 `HH:MM:SS` 格式（允许小数）。输出片段包含源文件时间轴上 `[START, END)` 区间内显示的全部帧。
@@ -39,7 +39,9 @@ edgecut [-v] [--strict] SOURCE START END OUTPUT
 - 失败时会保留已有输出文件：CLI 会先将成品片段暂存到目标路径同级的临时目录，仅在复制成功后原子替换目标文件。
 - `-v` 打印剪辑计划以及执行的每一条 FFmpeg 命令。
 - `--strict` 拒绝任何解码器诊断信息，并要求每个视频包都带有解码时间戳（DTS），且 DTS 按包顺序严格递增。默认校验仅拒绝倒退的 DTS、允许相等的 DTS，并容忍已知的无害警告。
-- 退出码：`0` 表示成功；`2` 表示源文件或区间不受支持（未写入任何文件，请改用全量重编码）；`1` 表示某个步骤或输出校验失败。
+- `--mode` 选择剪辑策略：`smart`（默认，关键帧间流复制，不适用时以退出码 `2` 退出）、`auto`（不适合 smart 剪辑时自动回退为全量 H.264 `yuv420p` 重编码）、`reencode`（始终全量重编码为 H.264 `yuv420p`）。无效源文件或越界/空区间在所有模式下均以退出码 `2` 报错。
+- `--crf`（默认 `23`）、`--preset`（默认 `veryfast`）与 `--bitrate`（与 `--crf` 互斥）用于配置全量重编码模式下的 libx264 编码参数。
+- 退出码：`0` 表示成功；`2` 表示源文件或区间不受支持（未写入任何文件）；`1` 表示某个步骤或输出校验失败。
 
 ### Python API
 
@@ -71,7 +73,7 @@ paths = edgecut.cut_many("movie.mp4", [(0.37, 2.37), (3.37, 5.37)], "batch", job
 
 两个 API 均接受可选的 `run(argv, engine) -> (returncode, output)` 和 `event(status, **details)` 回调。如果自定义 runner 支持并发调用，可在其上设置 `run.parallel_safe = True`。批量事件包含从 0 开始的 `cut` 索引，且可能并发到达。
 
-两个 API 还支持可选的仅关键字参数 `ffmpeg_path` 与 `ffprobe_path`（接受 `str` 或 `Path`），用于在探测、剪辑与校验全流程中显式指定可执行文件路径。省略参数或传入 `None` 时默认通过 `PATH` 查找。
+两个 API 还支持可选的仅关键字参数 `mode`（`'smart'`、`'auto'` 或 `'reencode'`）、`crf`、`preset`、`bitrate`（`crf` 与 `bitrate` 互斥），用于启用全量 H.264 `yuv420p` 重编码回退或强制重编码；以及 `ffmpeg_path` 与 `ffprobe_path`（接受 `str` 或 `Path`），用于在探测、剪辑与校验全流程中显式指定可执行文件路径（省略或传入 `None` 时默认通过 `PATH` 查找）。
 
 时间参数使用源文件的绝对显示时间戳（PTS）。对于起始时间非零的源文件（常见于 MPEG-TS），需在 `START` 和 `END` 中包含该偏移；可用以下命令查看起始时间：
 `ffprobe -v error -show_entries format=start_time -of default=nw=1 SOURCE`。
@@ -106,7 +108,7 @@ clip               [head)[      body       )[tail)
 
 ## 限制
 
-- 视频编码：仅支持带 IDR 关键帧的 H.264，以及带 IDR 或开放 GOP CRA 关键帧的 HEVC。H.264 开放 GOP 源文件、其他视频编码、带旋转信息的视频，以及短于约两个关键帧间隔的片段都会抛出 `Unsupported`。
+- 默认 smart 模式（`mode='smart'`）支持带 IDR 关键帧的 H.264，以及带 IDR 或开放 GOP CRA 关键帧的 HEVC。H.264 开放 GOP 源文件、其他视频编码、带旋转信息的视频，以及短于约两个关键帧间隔的片段都会抛出 `Unsupported`；传入 `mode='auto'`（或 `--mode auto`）可自动回退为帧精确的全量 H.264 `yuv420p` 重编码（同时通过 FFmpeg 自动旋转烘焙画面方向），传入 `mode='reencode'` 则始终全量重编码。
 - 仅保留第一条视频流与第一条音频流；字幕、章节与元数据会被丢弃。
 - HEVC 输出默认使用 `hvc1` 标签。若因各分段参数集不同导致无法解码，会回退为 `hev1` 重新封装一次；Safari/iOS 可能不支持 `hev1`。
 

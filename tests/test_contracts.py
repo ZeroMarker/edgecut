@@ -200,6 +200,89 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(seen_maps)
         self.assertEqual(set(seen_maps), {'0:1'})
 
+    def test_auto_mode_falls_back_for_unsuitable_sources_and_ranges(self):
+        packets = [{'pts': i, 'flags': 'K' if i == 0 else ''} for i in range(75)]
+        # Unsupported codec
+        mpeg4_info = {'streams': [dict(self.video, codec_name='mpeg4')], 'format': {'duration': '8'}}
+        with patch('edgecut.ffprobe', side_effect=[mpeg4_info, {'packets': packets}]), \
+                patch('edgecut.first_nal_type') as read_nal:
+            p = edgecut.plan('xvid.avi', 0, 3, mode='auto')
+        self.assertEqual(p['mode'], 'reencode')
+        self.assertEqual(p['codec'], 'h264')
+        self.assertEqual(p['frames'], 75)
+        self.assertIn('unsupported video codec mpeg4', p['fallback_reason'])
+        read_nal.assert_not_called()
+
+        # Rotated video
+        rot_info = {'streams': [dict(self.video, side_data_list=[{'rotation': 90}])], 'format': {'duration': '8'}}
+        with patch('edgecut.ffprobe', side_effect=[rot_info, {'packets': packets}]), \
+                patch('edgecut.first_nal_type') as read_nal:
+            p = edgecut.plan('rot.mp4', 0, 3, mode='auto')
+        self.assertEqual(p['mode'], 'reencode')
+        self.assertEqual(p['fallback_reason'], 'rotated video')
+        read_nal.assert_not_called()
+
+        # Fewer than two safe keyframes
+        with patch('edgecut.ffprobe', side_effect=[self.info, {'packets': packets}]), \
+                patch('edgecut.first_nal_type', return_value=5):
+            p = edgecut.plan('short.mp4', 0, 3, mode='auto')
+        self.assertEqual(p['mode'], 'reencode')
+        self.assertIn('fewer than two IDR', p['fallback_reason'])
+
+        # Open GOP crossing IDR boundary
+        open_gop_packets = [{'pts': 0, 'flags': 'K'}, {'pts': 25, 'flags': 'K'},
+                            {'pts': 24, 'flags': ''}, {'pts': 50, 'flags': 'K'}]
+        with patch('edgecut.ffprobe', side_effect=[self.info, {'packets': open_gop_packets}]), \
+                patch('edgecut.first_nal_type', return_value=5):
+            p = edgecut.plan('open.mp4', 1, 2, mode='auto')
+        self.assertEqual(p['mode'], 'reencode')
+        self.assertIn('open GOP', p['fallback_reason'])
+
+    def test_reencode_mode_skips_nal_probing_and_handles_missing_packet_pts(self):
+        packets = [{'pts': i, 'flags': 'K' if i % 25 == 0 else ''} for i in range(75)]
+        with patch('edgecut.ffprobe', side_effect=[self.info, {'packets': packets}]), \
+                patch('edgecut.first_nal_type') as read_nal:
+            p = edgecut.plan('source.mp4', 0, 3, mode='reencode')
+        self.assertEqual(p['mode'], 'reencode')
+        self.assertIsNone(p['fallback_reason'])
+        self.assertEqual(p['frames'], 75)
+        read_nal.assert_not_called()
+
+        # AVI-style packets missing PTS but carrying DTS fall back to frame best_effort_timestamp
+        avi_packets = [{'dts': i, 'flags': 'K' if i == 0 else ''} for i in range(75)]
+        frames = [{'best_effort_timestamp': i + 1} for i in range(75)]
+        with patch('edgecut.ffprobe', side_effect=[self.info, {'packets': avi_packets}, {'frames': frames}]):
+            p = edgecut.plan('xvid.avi', 0, 3, mode='auto')
+        self.assertEqual(p['mode'], 'reencode')
+        self.assertEqual(p['frames'], 74)  # pts 1..74 in [0, 75)
+        self.assertEqual(p['first_frame'], Fraction(1, 25))
+
+    def test_invalid_inputs_still_fail_in_auto_and_reencode_modes(self):
+        for mode in ('auto', 'reencode'):
+            with self.subTest(mode=mode):
+                with patch('edgecut.ffprobe', return_value={'streams': [], 'format': {'duration': '8'}}):
+                    with self.assertRaisesRegex(edgecut.Unsupported, 'no video'):
+                        edgecut.plan('audio.mp4', 0, 3, mode=mode)
+                with patch('edgecut.ffprobe', return_value=self.info):
+                    with self.assertRaisesRegex(edgecut.Unsupported, 'range is outside'):
+                        edgecut.plan('source.mp4', 1, 9, mode=mode)
+                with patch('edgecut.ffprobe', side_effect=[self.info, {'packets': []}]):
+                    with self.assertRaisesRegex(edgecut.Unsupported, 'no frames in range'):
+                        edgecut.plan('source.mp4', 0, 3, mode=mode)
+                with patch('edgecut.ffprobe', side_effect=[self.info, {'packets': [{'flags': 'K'}]}]):
+                    with self.assertRaisesRegex(edgecut.Unsupported, 'without timestamps'):
+                        edgecut.plan('source.mp4', 0, 3, mode=mode)
+
+    def test_invalid_mode_and_conflicting_rate_options_raise_value_error(self):
+        with self.assertRaises(ValueError):
+            edgecut.plan('source.mp4', 0, 3, mode='invalid')
+        with self.assertRaises(ValueError):
+            edgecut.cut('source.mp4', 0, 3, Path('/unused'), mode='invalid')
+        with self.assertRaises(ValueError):
+            edgecut.cut('source.mp4', 0, 3, Path('/unused'), mode='reencode', crf=20, bitrate='2M')
+        with self.assertRaises(ValueError):
+            edgecut.cut_many('source.mp4', [(0, 3)], Path('/unused'), mode='reencode', crf=20, bitrate='2M')
+
 
 class VerificationTests(unittest.TestCase):
     def setUp(self):
@@ -292,6 +375,51 @@ class MuxTests(unittest.TestCase):
         command = edgecut.mux_command('source.mp4', plan, Path('/work'), ['body'])
         self.assertIn('-map_chapters', command)
         self.assertEqual(command[command.index('-map_chapters') + 1], '-1')
+
+    def test_reencode_command_and_encoder_options(self):
+        plan = {
+            'mode': 'reencode', 'codec': 'h264', 'audio': None,
+            'head_seek': Fraction(0), 'start': Fraction(0), 'end': Fraction(2),
+            'first_frame': Fraction(0), 'frames': 50,
+            'video': {'index': 0, 'time_base': '1/25', 'profile': 'High 10', 'pix_fmt': 'yuv420p10le'},
+        }
+        default_cmd = edgecut.reencode_command('source.mp4', plan, Path('/work'))
+        self.assertIn('-crf', default_cmd)
+        self.assertEqual(default_cmd[default_cmd.index('-crf') + 1], '23')
+        self.assertEqual(default_cmd[default_cmd.index('-preset') + 1], 'veryfast')
+        self.assertEqual(default_cmd[default_cmd.index('-pix_fmt') + 1], 'yuv420p')
+        self.assertNotIn('-profile:v', default_cmd)
+        self.assertNotIn('-b:v', default_cmd)
+
+        bitrate_cmd = edgecut.reencode_command('source.mp4', plan, Path('/work'), preset='fast', bitrate='1500k')
+        self.assertNotIn('-crf', bitrate_cmd)
+        self.assertEqual(bitrate_cmd[bitrate_cmd.index('-b:v') + 1], '1500k')
+        self.assertEqual(bitrate_cmd[bitrate_cmd.index('-preset') + 1], 'fast')
+
+        crf_cmd = edgecut.reencode_command('source.mp4', plan, Path('/work'), crf=18, preset='medium')
+        self.assertEqual(crf_cmd[crf_cmd.index('-crf') + 1], '18')
+        self.assertEqual(crf_cmd[crf_cmd.index('-preset') + 1], 'medium')
+
+        audio_plan = {
+            **plan,
+            'video': {**plan['video'], 'color_range': 'tv', 'color_space': 'bt709'},
+            'audio': {'index': 1, 'codec_name': 'pcm_s16le', 'time_base': '1/48000'},
+        }
+        audio_cmd = edgecut.reencode_command('source.mkv', audio_plan, Path('/work'))
+        self.assertEqual(audio_cmd[audio_cmd.index('-color_range') + 1], 'tv')
+        self.assertEqual(audio_cmd[audio_cmd.index('-colorspace') + 1], 'bt709')
+        self.assertEqual(audio_cmd[audio_cmd.index('-c:a') + 1], 'aac')
+        self.assertIn('-af', audio_cmd)
+
+    def test_verify_supports_reencode_plan(self):
+        plan = {'mode': 'reencode', 'frames': 50, 'start': Fraction(0), 'end': Fraction(2), 'first_frame': Fraction(0)}
+        info = {'streams': [{'codec_type': 'video', 'nb_read_packets': '50'}],
+                'format': {'duration': '2'}, 'packets': [{'dts': i} for i in range(50)]}
+        runner = Mock(return_value=(0, ''))
+        with patch('edgecut.ffprobe', return_value=info):
+            edgecut.verify(plan, Path('clip.mp4'), runner, strict=True)
+        cmd = runner.call_args.args[0]
+        self.assertEqual(cmd.count('-i'), 1)
 
 
 class FallbackTests(unittest.TestCase):
@@ -410,6 +538,30 @@ class CommandLineTests(unittest.TestCase):
             with patch('edgecut.cut', return_value=source) as cut, redirect_stderr(io.StringIO()):
                 self.assertEqual(edgecut.main(['--strict', str(source), '0', '3', str(output)]), 0)
             self.assertTrue(cut.call_args.kwargs['strict'])
+
+    def test_mode_and_reencode_flags_are_forwarded_and_validated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder) / 'source.mp4', Path(folder) / 'clip.mp4'
+            source.write_bytes(b'source')
+            with patch('edgecut.cut', return_value=source) as cut, redirect_stderr(io.StringIO()):
+                self.assertEqual(edgecut.main(['--mode', 'auto', '--crf', '20', '--preset', 'fast',
+                                               str(source), '0', '3', str(output)]), 0)
+            self.assertEqual(cut.call_args.kwargs['mode'], 'auto')
+            self.assertEqual(cut.call_args.kwargs['crf'], '20')
+            self.assertEqual(cut.call_args.kwargs['preset'], 'fast')
+            self.assertIsNone(cut.call_args.kwargs['bitrate'])
+
+            with patch('edgecut.cut', return_value=source) as cut, redirect_stderr(io.StringIO()):
+                self.assertEqual(edgecut.main(['--mode', 'reencode', '--bitrate', '2M',
+                                               str(source), '0', '3', str(output)]), 0)
+            self.assertEqual(cut.call_args.kwargs['mode'], 'reencode')
+            self.assertEqual(cut.call_args.kwargs['bitrate'], '2M')
+
+            with patch('edgecut.cut') as cut, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                edgecut.main(['--mode', 'reencode', '--crf', '20', '--bitrate', '2M',
+                              str(source), '0', '3', str(output)])
+            self.assertEqual(raised.exception.code, 2)
+            cut.assert_not_called()
 
     def test_invalid_arguments_do_not_start_cut(self):
         with patch('edgecut.cut') as cut:
