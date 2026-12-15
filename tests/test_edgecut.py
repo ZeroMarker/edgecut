@@ -6,6 +6,7 @@ import json
 from fractions import Fraction
 import math
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -386,7 +387,7 @@ class EdgecutTests(unittest.TestCase):
         with redirect_stderr(log):
             self.assertEqual(edgecut.main(['-v', '--ffmpeg', str(ffmpeg_bin), '--ffprobe', str(ffprobe_bin),
                                            str(source), '0.37', '5.62', str(cli_output)]), 0)
-        self.assertIn(f'+ {ffmpeg_bin} ', log.getvalue())
+        self.assertIn(f'+ {shlex.quote(str(ffmpeg_bin))} ', log.getvalue())
         self.assert_exact_clip(cli_output, source, 0.37, 5.62, copied=100)
 
     def test_attached_pic_before_video_stream(self):
