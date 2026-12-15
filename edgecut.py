@@ -378,7 +378,10 @@ def reencode_command(source, p, work, *, crf=None, preset=None, bitrate=None, ff
     first_tick = ceil(p['first_frame'] / Fraction(p['video']['time_base']))
     command = [
         tool_path(ffmpeg_path, 'ffmpeg'), '-nostdin', '-y', '-copyts', '-noaccurate_seek', '-seek_timestamp', '1',
-        '-ss', seconds(p['head_seek']), '-to', seconds(p['end'] + 3), '-i', str(source),
+        '-ss', seconds(p['head_seek']), '-i', str(source),
+        # With -noaccurate_seek an input duration includes preroll from the
+        # previous keyframe. Bound the output on the source timeline instead.
+        '-to', seconds(p['end'] + 3),
         '-map', f"0:{p['video']['index']}",
         '-vf', f'select=gte(pts\\,{first_tick})', '-frames:v', str(p['frames']),
         *reencode_encoder_args(p, crf=crf, preset=preset, bitrate=bitrate),

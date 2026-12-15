@@ -474,6 +474,15 @@ class EdgecutTests(unittest.TestCase):
         self.assertEqual(dict(smart_events)['plan']['mode'], 'smart')
         self.assert_exact_clip(smart_out, short_src, 0.37, 5.62, copied=100)
 
+    def test_short_cut_far_from_previous_keyframe(self):
+        source = self.directory / 'long-gop.mp4'
+        make_video(source, '-c:v', 'libx264', '-g', '250', '-sc_threshold', '0', '-bf', '2')
+        # Seeking lands at 0, more than three seconds before the selected range.
+        for mode in ('auto', 'reencode'):
+            with self.subTest(mode=mode):
+                output, _ = self.cut(source, 4.1, 4.7, mode=mode, strict=True)
+                self.assert_reencoded_clip(output, source, 4.1, 4.7)
+
     def test_rotated_source_preserves_metadata_in_smart_mode_and_bakes_in_reencode(self):
         plain = self.directory / 'plain.mp4'
         make_video(plain)
